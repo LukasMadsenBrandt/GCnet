@@ -76,6 +76,12 @@ def _write_augmented_exports(run_directory: Path, normality: Path,
                     ) TO {_quote(marker_path)} (FORMAT PARQUET, COMPRESSION ZSTD)
                 """)
                 written.append(str(marker_path))
+                marker_csv = marker_path.with_suffix(".csv")
+                connection.execute(f"""
+                    COPY (SELECT * FROM read_parquet({_quote(marker_path)}))
+                    TO {_quote(marker_csv)} (HEADER, DELIMITER ',')
+                """)
+                written.append(str(marker_csv))
     return written
 
 
@@ -170,6 +176,24 @@ def run(config_path: Path, run_directory: Path, backend: str, batch_size: int,
     }
     summary_path = normality.parent / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    (normality.parent / "README.md").write_text(
+        "# Residual normality diagnostics\n\n"
+        "This directory adds Shapiro-Wilk residual diagnostics to the reported "
+        "significant connections for one interaction model. The correction family "
+        "is the union of connections selected by the configured BH and Storey "
+        "interaction adjustments. Each connection is tested once.\n\n"
+        "- `shapiro_w` is the Shapiro-Wilk statistic.\n"
+        "- `shapiro_p_value` tests the null hypothesis that the full-model residuals "
+        "are normally distributed.\n"
+        "- `shapiro_bh_q_value` and `shapiro_storey_q_value` adjust that separate "
+        "family of normality tests.\n\n"
+        "A small normality q-value is evidence against normally distributed residuals. "
+        "A large value means that this diagnostic did not detect non-normality; it does "
+        "not prove that the residuals are normal. These are post-selection model "
+        "diagnostics and do not alter the interaction q-values. Marker CSV files are "
+        "convenience subsets of the globally adjusted model-level family.\n",
+        encoding="utf-8",
+    )
     return summary
 
 

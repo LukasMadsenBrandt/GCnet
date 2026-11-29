@@ -188,6 +188,9 @@ def test_residual_normality_exports_use_selected_union_family(genome_config, tmp
     ).to_pandas()
     assert len(augmented) > 0
     assert augmented.shapiro_bh_q_value.notna().all()
+    report = root / "model_comparison/residual_normality"
+    assert (report / "marker_ZEB2_storey_with_normality.csv").is_file()
+    assert "does not prove" in (report / "README.md").read_text(encoding="utf-8")
 
 
 def test_ties_cross_groups_and_cpu_postprocess_without_gpu(genome_config, monkeypatch):
