@@ -108,6 +108,31 @@ def _criterion_counts(path: Path, method: str, scope: str) -> pd.DataFrame:
     return frame
 
 
+def _recommended_marker_tables(root: Path) -> dict[str, pd.DataFrame]:
+    """Return Model 1 marker neighbors at the common Storey q <= 1e-7 cutoff."""
+    directory = root / "model_comparison/residual_normality"
+    tables = {}
+    for marker in MARKERS:
+        path = directory / f"marker_{marker}_storey_with_normality.parquet"
+        frame = pd.read_parquet(path)
+        frame = frame[frame.storey_q_value <= FIXED_Q].copy()
+        frame.insert(0, "marker", marker)
+        frame.insert(
+            1, "direction",
+            np.where(frame.Genefrom.eq(marker), "outgoing", "incoming"),
+        )
+        frame.insert(
+            2, "neighbor_gene",
+            np.where(frame.Genefrom.eq(marker), frame.Geneto, frame.Genefrom),
+        )
+        frame = frame.sort_values(
+            ["storey_q_value", "raw_p_value", "direction", "neighbor_gene"],
+            kind="stable",
+        )
+        tables[f"model1_{marker}_q1e-7"] = frame
+    return tables
+
+
 def _format_workbook(path: Path) -> None:
     from openpyxl import load_workbook
 
@@ -153,6 +178,7 @@ def package(models: dict[str, Path], comparisons: dict[str, Path], output: Path)
         fixed_global.extend(global_rows)
         fixed_markers.extend(marker_rows)
     fixed_global, fixed_markers = pd.DataFrame(fixed_global), pd.DataFrame(fixed_markers)
+    recommended_markers = _recommended_marker_tables(roots["model1"])
 
     tables = {
         "model_level": model_level,
@@ -161,6 +187,7 @@ def package(models: dict[str, Path], comparisons: dict[str, Path], output: Path)
         "automatic_marker_results": markers,
         "fixed_q_1e-7_network": fixed_global,
         "fixed_q_1e-7_markers": fixed_markers,
+        **recommended_markers,
     }
     for name, table in tables.items():
         table.to_csv(output / f"{name}.csv", index=False)
@@ -179,7 +206,11 @@ def package(models: dict[str, Path], comparisons: dict[str, Path], output: Path)
         "Shapiro-Wilk diagnostic family. Small adjusted normality values indicate evidence "
         "against normal residuals; large values do not prove normality. The fixed-q sheets "
         "show q <= 1e-7 for direct comparison and explicitly state whether the edge-count "
-        "product remains below one. BH and Storey values are reported separately.\n",
+        "product remains below one. BH and Storey values are reported separately. The "
+        "three `model1_*_q1e-7` tables are the recommended Storey-filtered marker lists for "
+        "biological review; incoming means neighbor to marker and outgoing means marker to "
+        "neighbor. They inherit normality q-values from the complete Model 1 selected-pair "
+        "diagnostic family.\n",
         encoding="utf-8",
     )
     return workbook
