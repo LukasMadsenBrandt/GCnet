@@ -133,6 +133,8 @@ def test_genome_interaction_models_match_statsmodels(model_name):
          reference.pvalues[-1], reference.ssr],
         rtol=1e-10, atol=1e-12,
     )
+    residual = model.residuals([0], [1])[0]
+    np.testing.assert_allclose(residual, reference.resid, rtol=1e-10, atol=1e-12)
 
 
 def test_rank_deficiency_and_self_pairs_are_failed():

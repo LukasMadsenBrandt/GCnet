@@ -213,3 +213,19 @@ class QuadraticInteraction:
     def fit_with_diagnostics(self, predictors, targets):
         """Return the usual test statistics plus residual sum of squares."""
         return self._fit(predictors, targets, True)
+
+    def residuals(self, predictors, targets):
+        """Return full-model residual vectors for diagnostic postprocessing."""
+        xp = self.xp
+        source = xp.asarray(predictors, dtype=xp.int64)
+        target = xp.asarray(targets, dtype=xp.int64)
+        u = self.basis[source]
+        response = self.residual[target]
+        projection = xp.einsum("bni,bn->bi", u, response)
+        error = response - xp.einsum("bni,bi->bn", u, projection)
+        residual_sum_squares = xp.sum(error**2, axis=1)
+        valid = self.predictor_valid[source].copy()
+        valid &= residual_sum_squares > self.residual_numerical_floor[target]
+        valid &= source != target
+        error = xp.where(valid[:, None], error, xp.nan)
+        return error if xp is np else xp.asnumpy(error)

@@ -6,6 +6,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -18,6 +19,7 @@ from gene_analysis.analysis.storey import bootstrap_pi0, storey_qvalues
 from gene_analysis.pipeline.genome_fdr import GenomeFDRRunner, decode_pairs, family_pair_ids, pi0_from_counts, GRID
 from gene_analysis.pipeline.runner import PipelineConfig, run_pipeline
 from scripts.pipeline.compare_genome_models import compare
+from scripts.pipeline.add_residual_normality import run as add_residual_normality
 
 
 @pytest.fixture
@@ -156,6 +158,36 @@ def test_changed_input_and_resume_false_refused(genome_config):
     frame.to_csv(config.dataset.expression_file, index=False)
     with pytest.raises(ValueError, match="Resume refused"):
         run_pipeline(config)
+
+
+def test_residual_normality_exports_use_selected_union_family(genome_config, tmp_path):
+    run_pipeline(genome_config)
+    config_path = tmp_path / "normality.yml"
+    config_path.write_text(yaml.safe_dump({
+        "run_name": "genome_test",
+        "dataset": {"name": "sample_long", "expression_file": str(genome_config.dataset.expression_file)},
+        "seed_gene_file": str(genome_config.seed_gene_file),
+        "gene_of_interest": "ZEB2",
+        "analysis": {
+            "mode": "fdr", "workflow": "genome_all_pairs", "backend": "cpu_numpy",
+            "batch_size": 7, "genome_shard_pairs": 23,
+            "genome_sort_memory": "64MB", "genome_sort_threads": 1,
+        },
+        "execution": {"resume": True, "progress": False},
+    }), encoding="utf-8")
+    root = genome_config.run_dir / "genome_fdr"
+    result = add_residual_normality(
+        config_path, root, "cpu_numpy", 17, ["bh", "storey"], ["ZEB2"]
+    )
+    table = pq.read_table(result["normality_table"]).to_pandas()
+    assert result["tests"] == table.pair_id.nunique() > 0
+    assert {"shapiro_w", "shapiro_p_value", "shapiro_bh_q_value",
+            "shapiro_storey_q_value"}.issubset(table.columns)
+    augmented = pq.read_table(
+        root / "model_comparison/residual_normality/significant_pairs_storey_with_normality.parquet"
+    ).to_pandas()
+    assert len(augmented) > 0
+    assert augmented.shapiro_bh_q_value.notna().all()
 
 
 def test_ties_cross_groups_and_cpu_postprocess_without_gpu(genome_config, monkeypatch):
