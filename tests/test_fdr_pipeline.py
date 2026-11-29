@@ -7,10 +7,11 @@ import sqlite3
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import t as student_t
 import statsmodels.api as sm
 from statsmodels.stats.multitest import multipletests
 
-from gene_analysis.analysis.fdr import QuadraticInteraction, benjamini_hochberg
+from gene_analysis.analysis.fdr import QuadraticInteraction, benjamini_hochberg, two_sided_t_log_p
 from gene_analysis.pipeline.fdr import FDRRunner, FDRSettings, Family, input_fingerprint, load_samples
 from gene_analysis.pipeline.runner import PipelineConfig, run_pipeline
 
@@ -24,6 +25,17 @@ def test_bh_step_up_ties_and_failed_tests():
     # The first rank fails its own inequality; BH still selects both ranks.
     np.testing.assert_allclose(benjamini_hochberg(np.array([0.03, 0.04])), [0.04, 0.04])
     assert benjamini_hochberg(np.array([])).size == 0
+
+
+def test_log_t_probability_matches_linear_tail_and_survives_underflow():
+    statistics = np.array([0.0, 1.0, 10.0, 1e5, 1e12, np.nan])
+    actual = two_sided_t_log_p(statistics, 30)
+    representable = statistics[:-2]
+    expected = np.log(2 * student_t.sf(np.abs(representable), 30))
+    np.testing.assert_allclose(actual[:-2], expected, rtol=1e-13, atol=1e-13)
+    assert np.isfinite(actual[-2])
+    assert actual[-2] < np.log(np.finfo(float).tiny)
+    assert np.isnan(actual[-1])
 
 
 def test_genome_resource_options_preserve_existing_fingerprint(sample_config):

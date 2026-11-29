@@ -7,6 +7,7 @@ The two-sided OLS t test concerns the interaction coefficient, not causality.
 from __future__ import annotations
 
 import numpy as np
+from scipy.special import betaln, betainc, hyp2f1
 from scipy.stats import t as student_t
 import time as clock
 
@@ -29,6 +30,38 @@ def benjamini_hochberg(p_values: np.ndarray) -> np.ndarray:
     ranked = safe[order] * len(p) / np.arange(1, len(p) + 1)
     result[order] = np.minimum.accumulate(ranked[::-1])[::-1].clip(0, 1)
     result[~valid] = np.nan
+    return result
+
+
+def two_sided_t_log_p(statistic: np.ndarray, degrees_of_freedom: int) -> np.ndarray:
+    """Return stable natural-log two-sided Student-t probabilities.
+
+    SciPy's Student-t ``logsf`` logs the already computed survival probability,
+    so it still becomes ``-inf`` after linear-space underflow.  The two-sided
+    probability is ``I_x(df/2, 1/2)`` with ``x=df/(df+t**2)``.  We use the
+    regularized incomplete beta while representable and its log-domain
+    hypergeometric form only for underflowed tails.
+    """
+    values = np.asarray(statistic, dtype=np.float64)
+    if degrees_of_freedom < 1:
+        raise ValueError("degrees_of_freedom must be positive.")
+    absolute = np.abs(values)
+    log_df = np.log(float(degrees_of_freedom))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        log_x = log_df - np.logaddexp(log_df, 2 * np.log(absolute))
+        x = np.exp(log_x)
+        linear = betainc(degrees_of_freedom / 2.0, 0.5, x)
+        result = np.log(linear)
+    fallback = np.isfinite(values) & (linear == 0)
+    if fallback.any():
+        a = degrees_of_freedom / 2.0
+        x_fallback = x[fallback]
+        series = hyp2f1(a, 0.5, a + 1.0, x_fallback)
+        result[fallback] = (
+            a * log_x[fallback] - np.log(a) - betaln(a, 0.5) + np.log(series)
+        )
+    result[absolute == 0] = 0.0
+    result[np.isnan(values)] = np.nan
     return result
 
 
