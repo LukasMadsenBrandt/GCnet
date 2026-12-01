@@ -136,7 +136,10 @@ def _marker_lists(runs: dict[str, dict], method: str, output: Path) -> pd.DataFr
     return summary
 
 
-def _diagnostic_view_sql(run: dict, model: str, method: str, cutoff: float) -> str:
+def _diagnostic_view_sql(
+    run: dict, model: str, method: str, cutoff: float,
+    pair_relation: str | None = None,
+) -> str:
     root = run["root"]
     samples = int(run["manifest"]["samples"])
     parameters = int(run["manifest"]["model_parameters"])
@@ -148,6 +151,7 @@ def _diagnostic_view_sql(run: dict, model: str, method: str, cutoff: float) -> s
     )
     adjustment = "storey_q_value" if method == "storey" else "bh_adjusted_p_value"
     prefix = model + "_"
+    pair_join = f"JOIN {pair_relation} selected USING (pair_id)" if pair_relation else ""
     return f"""
         SELECT r.pair_id,
                source.gene_id AS source_id, target.gene_id AS target_id,
@@ -172,6 +176,7 @@ def _diagnostic_view_sql(run: dict, model: str, method: str, cutoff: float) -> s
                n.shapiro_bh_q_value AS {prefix}shapiro_bh_q_value,
                n.shapiro_storey_q_value AS {prefix}shapiro_storey_q_value
         FROM read_parquet({raw}) r
+        {pair_join}
         JOIN read_parquet({adjusted}) a USING (pair_id)
         LEFT JOIN read_parquet({normality}) n USING (pair_id)
         JOIN read_csv_auto({genes}, header=true) source
@@ -196,10 +201,37 @@ def _common_pairs(
     with duckdb.connect(str(database)) as connection:
         connection.execute("SET preserve_insertion_order=false")
         connection.execute("SET threads=16")
+        adjustment = "storey_q_value" if method == "storey" else "bh_adjusted_p_value"
+        for model in ("model0", "model1"):
+            print(f"Common comparison: selecting {model} pair IDs", flush=True)
+            adjusted = _quote(runs[model]["root"] / "adjusted" / "*.parquet")
+            connection.execute(
+                f"CREATE OR REPLACE TEMP TABLE selected_{model} AS "
+                f"SELECT pair_id FROM read_parquet({adjusted}) "
+                f"WHERE {adjustment} <= {cutoff!r}"
+            )
+        print("Common comparison: intersecting Model 0 and Model 1", flush=True)
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE candidate_ids AS "
+            "SELECT model0.pair_id FROM selected_model0 model0 "
+            "JOIN selected_model1 model1 USING (pair_id)"
+        )
+        print("Common comparison: applying Model 2 cutoff", flush=True)
+        model2_adjusted = _quote(runs["model2"]["root"] / "adjusted" / "*.parquet")
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE common_ids AS "
+            "SELECT candidate.pair_id FROM candidate_ids candidate "
+            f"JOIN read_parquet({model2_adjusted}) adjusted USING (pair_id) "
+            f"WHERE adjusted.{adjustment} <= {cutoff!r}"
+        )
+        common_count = connection.execute("SELECT count(*) FROM common_ids").fetchone()[0]
+        print(f"Common comparison: {common_count} shared pairs; loading diagnostics", flush=True)
         for model in MODELS:
             connection.execute(
-                f"CREATE OR REPLACE VIEW {model} AS "
-                + _diagnostic_view_sql(runs[model], model, method, cutoff)
+                f"CREATE OR REPLACE TEMP TABLE {model} AS "
+                + _diagnostic_view_sql(
+                    runs[model], model, method, cutoff, pair_relation="common_ids"
+                )
             )
         model_columns = []
         for model in MODELS:
@@ -234,6 +266,7 @@ def _common_pairs(
         """
         # DuckDB qualifies duplicate source column names in a joined relation. Aliasing
         # the relation once produces stable, readable output names.
+        print("Common comparison: writing combined tables", flush=True)
         connection.execute("CREATE OR REPLACE TABLE common AS " + select)
         connection.execute(
             f"COPY common TO {_quote(parquet)} "
