@@ -115,6 +115,9 @@ def test_followup_package_exports_marker_common_and_component_files(tmp_path):
     counts = pd.read_csv(output / "automatic_marker_counts.csv")
     assert len(counts) == 9
     assert counts.loc[counts.marker.eq("MECP2"), "connections"].min() == 1
+    overlap = pd.read_csv(output / "automatic_marker_overlap.csv")
+    assert overlap.model1_is_subset_of_both.all()
+    assert overlap.loc[overlap.marker.eq("ZEB2"), "all_three_connections"].iloc[0] == 2
 
     common = pd.read_parquet(output / "common_pairs_storey_q4_12e-7.parquet")
     assert len(common) == 12

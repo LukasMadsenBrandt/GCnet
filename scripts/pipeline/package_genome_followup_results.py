@@ -61,6 +61,7 @@ def _load_runs(paths: dict[str, Path], method: str) -> dict[str, dict]:
 
 def _marker_lists(runs: dict[str, dict], method: str, output: Path) -> pd.DataFrame:
     rows = []
+    pair_sets = {}
     column = f"{method}_q_value" if method == "storey" else "bh_adjusted_p_value"
     marker_directory = output / "marker_lists_automatic_cutoffs"
     marker_directory.mkdir(parents=True, exist_ok=True)
@@ -91,6 +92,7 @@ def _marker_lists(runs: dict[str, dict], method: str, output: Path) -> pd.DataFr
             )
             destination = marker_directory / f"{model}_{marker}_{method}_automatic.csv"
             frame.to_csv(destination, index=False)
+            pair_sets[(model, marker)] = set(frame.pair_id.astype(int))
             rows.append(
                 dict(
                     model=model,
@@ -106,6 +108,31 @@ def _marker_lists(runs: dict[str, dict], method: str, output: Path) -> pd.DataFr
             )
     summary = pd.DataFrame(rows)
     summary.to_csv(output / "automatic_marker_counts.csv", index=False)
+    overlap_rows = []
+    for marker in MARKERS:
+        model0 = pair_sets[("model0", marker)]
+        model1 = pair_sets[("model1", marker)]
+        model2 = pair_sets[("model2", marker)]
+        overlap_rows.append(
+            dict(
+                marker=marker,
+                model0_connections=len(model0),
+                model1_connections=len(model1),
+                model2_connections=len(model2),
+                all_three_connections=len(model0 & model1 & model2),
+                model1_connections_in_model0=len(model1 & model0),
+                model1_connections_in_model2=len(model1 & model2),
+                model1_connections_in_both=len(model1 & model0 & model2),
+                model1_connections_absent_from_model0=len(model1 - model0),
+                model1_connections_absent_from_model2=len(model1 - model2),
+                model1_is_subset_of_model0=model1 <= model0,
+                model1_is_subset_of_model2=model1 <= model2,
+                model1_is_subset_of_both=model1 <= (model0 & model2),
+            )
+        )
+    pd.DataFrame(overlap_rows).to_csv(
+        output / "automatic_marker_overlap.csv", index=False
+    )
     return summary
 
 
@@ -323,7 +350,8 @@ def package(
         "marker; outgoing means marker to neighbor. The earlier fixed-q marker file can "
         "be empty even when a marker belongs to the largest component: component membership "
         "describes reachability through paths and does not imply a direct edge at a stricter "
-        "cutoff.\n\n"
+        "cutoff. `automatic_marker_overlap.csv` tests whether Model 1's directed marker "
+        "connections are subsets of the corresponding Model 0 and Model 2 lists.\n\n"
         f"`common_pairs_{method}_q4_12e-7` contains directed pairs significant in all "
         f"three models at the shared {method} q-value cutoff {common_cutoff:g}, with each "
         "model's coefficients, p/q-values, AIC, BIC, adjusted R-squared, and available "
