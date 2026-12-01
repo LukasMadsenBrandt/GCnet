@@ -25,6 +25,10 @@ def test_bh_step_up_ties_and_failed_tests():
     # The first rank fails its own inequality; BH still selects both ranks.
     np.testing.assert_allclose(benjamini_hochberg(np.array([0.03, 0.04])), [0.04, 0.04])
     assert benjamini_hochberg(np.array([])).size == 0
+    with pytest.raises(ValueError, match="one-dimensional"):
+        benjamini_hochberg(np.ones((2, 2)))
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        benjamini_hochberg(np.array([1.01]))
 
 
 def test_log_t_probability_matches_linear_tail_and_survives_underflow():
@@ -36,6 +40,8 @@ def test_log_t_probability_matches_linear_tail_and_survives_underflow():
     assert np.isfinite(actual[-2])
     assert actual[-2] < np.log(np.finfo(float).tiny)
     assert np.isnan(actual[-1])
+    with pytest.raises(ValueError, match="degrees_of_freedom"):
+        two_sided_t_log_p(np.array([1.0]), 0)
 
 
 def test_genome_resource_options_preserve_existing_fingerprint(sample_config):
