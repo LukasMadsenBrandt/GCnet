@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
@@ -13,6 +14,8 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from gene_analysis.analysis.consensus_backend import run_multiple_louvain_parallel
 
