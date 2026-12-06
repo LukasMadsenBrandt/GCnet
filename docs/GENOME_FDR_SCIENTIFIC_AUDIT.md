@@ -102,6 +102,16 @@ the low-count tail. The transform and eligibility rule must therefore be chosen
 together. A strict positive-in-all-samples family permits `log(x)`; a broader
 family requires `log(1+x)` or an explicitly justified treatment of zeros.
 
+A deterministic pilot on 65,536 directed pairs from the strict family supports
+this distinction. Across the three models, the Spearman correlation between
+the raw p-value rankings from `log(x)` and `log(1+x)` is 0.995 to 0.998, and 9
+to 113 pairs change sides at raw p <= 1e-6. In contrast, sample-local
+library scaling gives correlations of 0.621 to 0.875 with `log(x)`, and the old
+DESeq route gives 0.518 to 0.778. Sequencing-depth treatment is therefore a
+larger sensitivity than the choice between the two log transforms once the
+family is restricted to universally detected genes. These sampled raw-p counts
+are diagnostics only; they are not adjusted results or full-network estimates.
+
 ## Regression models
 
 For source gene `Predictor` and target gene `Target`, the three full models are:
