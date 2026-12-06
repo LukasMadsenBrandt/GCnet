@@ -65,6 +65,10 @@ def validate_expression_dataframe(
             f"At least {min_present_genes} configured genes must be present in the expression matrix for this stage."
         )
     transform = str(transform).lower()
+    if transform in {"log", "ln"} and (numeric <= 0).any().any():
+        raise ValueError(
+            f"preprocessing.transform '{transform}' requires strictly positive expression values."
+        )
     if transform in {"log1p", "log+1", "sqrt"} and (numeric < 0).any().any():
         raise ValueError(f"preprocessing.transform '{transform}' cannot be applied to negative expression values.")
 

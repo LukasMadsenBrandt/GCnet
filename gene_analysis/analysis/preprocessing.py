@@ -13,6 +13,11 @@ def normalize_gene_expression(df: pd.DataFrame, method: str | None) -> pd.DataFr
         return df
     if method == "deseq":
         return _normalize_deseq_size_factors(df)
+    if method == "sample_library_size":
+        totals = df.sum(axis=0)
+        if (totals <= 0).any() or not np.isfinite(totals.to_numpy(float)).all():
+            raise ValueError("Sample library totals must be positive and finite.")
+        return df.div(totals / totals.median(), axis=1)
     if method == "zscore":
         std = df.std(axis=0).replace(0, np.nan)
         return df.subtract(df.mean(axis=0), axis=1).div(std, axis=1).fillna(0.0)
@@ -24,6 +29,10 @@ def transform_gene_expression(df: pd.DataFrame, method: str | None) -> pd.DataFr
     method = _transform_option(method)
     if method == "none":
         return df
+    if method == "log":
+        if (df <= 0).any().any():
+            raise ValueError("The log transform requires strictly positive expression values.")
+        return np.log(df)
     if method == "log1p":
         return np.log1p(df)
     if method == "sqrt":
@@ -89,6 +98,7 @@ def _normalize_option(method: str | None) -> str:
         "deseq": "deseq",
         "deseq2": "deseq",
         "size_factors": "deseq",
+        "sample_library_size": "sample_library_size",
         "zscore": "zscore",
         "z-score": "zscore",
     }
@@ -105,6 +115,8 @@ def _transform_option(method: str | None) -> str:
         "null": "none",
         "none": "none",
         "no": "none",
+        "log": "log",
+        "ln": "log",
         "log+1": "log1p",
         "log1p": "log1p",
         "sqrt": "sqrt",

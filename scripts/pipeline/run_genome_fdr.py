@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gene_analysis.pipeline.fdr import load_samples
+from gene_analysis.pipeline.fdr import load_samples, seed_eligibility_summary
 from gene_analysis.pipeline.runner import PipelineConfig, run_pipeline
 
 
@@ -45,6 +45,7 @@ def main():
         while not ancestor.exists():
             ancestor = ancestor.parent
         print(json.dumps(dict(genes=len(genes), samples=len(times), tests=tests,
+              seed_eligibility=seed_eligibility_summary(config, genes),
               expression_array_bytes=values.nbytes, output_directory=str(config.run_dir / "genome_fdr"),
               uncompressed_raw_sorted_adjusted_bytes=104*tests,
               free_disk_bytes=shutil.disk_usage(ancestor).free,

@@ -18,7 +18,13 @@ import time
 import numpy as np
 
 from gene_analysis.analysis.fdr import INTERACTION_MODELS, QuadraticInteraction
-from gene_analysis.pipeline.fdr import FDRRunner, _run_lock, input_fingerprint, load_samples
+from gene_analysis.pipeline.fdr import (
+    FDRRunner,
+    _run_lock,
+    input_fingerprint,
+    load_samples,
+    seed_eligibility_summary,
+)
 
 GRID = np.arange(1, 20, dtype=float) / 20
 RAW_COLUMNS = ("coefficient", "standard_error", "statistic", "raw_p_value",
@@ -228,6 +234,7 @@ class GenomeFDRRunner(FDRRunner):
             with self._operation_timer("load_and_preprocess_samples"):
                 values, times, self.genes, subset, missing = load_samples(self.config)
             self.n = len(self.genes)
+            self.seed_eligibility = seed_eligibility_summary(self.config, self.genes)
             centered_values = values - values.mean(axis=0)
             self.target_sum_squares = np.sum(centered_values**2, axis=0)
             self.family_seeds = np.asarray(subset, dtype=np.int64) if self.settings.workflow == "seed_genome" else None
@@ -257,6 +264,14 @@ class GenomeFDRRunner(FDRRunner):
                 }
                 _json(manifest_path, dict(specification, fingerprint=self.fingerprint, genome_schema=2,
                       tests=self.total, samples=len(times), family=self.family_name,
+                      seed_eligibility=self.seed_eligibility,
+                      eligibility_rules={
+                          "duplicate_identifiers": self.settings.duplicate_gene_method,
+                          "minimum_raw_count": self.settings.expression_filter_min_count,
+                          "required_samples": self.settings.expression_filter_min_samples,
+                          "constant_profiles_excluded": self.settings.exclude_constant_genes,
+                          "identical_profile_pairs": "non-estimable through the numerical residual guard",
+                      },
                   interaction_model=self.settings.interaction_model,
                   model=equations[self.settings.interaction_model], model_parameters=model["parameters"],
                       tested_coefficient="time:predictor", failure_policy="p=1 internally; NaN in raw output",
@@ -698,6 +713,7 @@ class GenomeFDRRunner(FDRRunner):
         _json(self.directory / "summary.json", dict(status="complete", fingerprint=self.fingerprint,
               genes=self.n, tests=self.total, failed_tests=self.failed, storey=self.estimate,
               family=self.family_name, connectivity="weak; all retained genes in denominator",
+              seed_eligibility=self.seed_eligibility,
               anchor=primary, report_anchors=self.anchors, report_schema=2,
               reference_seed_genes=None if self.reference_seeds is None else [self.genes[i] for i in self.reference_seeds],
               anchor_export="estimable pairs only; failures retained in raw shards",
@@ -708,6 +724,9 @@ class GenomeFDRRunner(FDRRunner):
             "# Global interaction results\n\n"
             f"Family: {self.family_name}. Genes: {self.n:,}; directed tests: {self.total:,}; "
             f"non-estimable tests: {self.failed:,}.\n\n"
+            f"Preprocessing: normalize={self.config.preprocessing.normalize}; "
+            f"transform={self.config.preprocessing.transform}. Seed mapping and final eligibility counts "
+            "are recorded in manifest.json and summary.json.\n\n"
             "Each ordered pair is counted once. Seed-to-seed tests are included in the seed-to-genome "
             "family. BH and Storey use every planned test in the family, never separate shard corrections. "
             "Failed tests are p=1 placeholders internally, NaN in raw output and omitted from adjusted output.\n\n"

@@ -132,10 +132,16 @@ class PreprocessingConfig:
         normalize = str(self.normalize).lower()
         transform = str(self.transform).lower()
         aggregation = str(self.aggregation).lower()
-        if normalize not in {"none", "deseq", "deseq2", "size_factors", "zscore", "z-score"}:
-            raise ValueError("preprocessing.normalize must be one of: none, deseq, zscore.")
-        if transform not in {"none", "log1p", "log+1", "sqrt"}:
-            raise ValueError("preprocessing.transform must be one of: none, log1p, sqrt.")
+        if normalize not in {
+            "none", "deseq", "deseq2", "size_factors", "zscore", "z-score",
+            "sample_library_size",
+        }:
+            raise ValueError(
+                "preprocessing.normalize must be one of: none, deseq, zscore, "
+                "sample_library_size."
+            )
+        if transform not in {"none", "log", "ln", "log1p", "log+1", "sqrt"}:
+            raise ValueError("preprocessing.transform must be one of: none, log, log1p, sqrt.")
         if aggregation not in {"robust", "mean", "median"}:
             raise ValueError("preprocessing.aggregation must be one of: robust, mean, median.")
         export_options = {

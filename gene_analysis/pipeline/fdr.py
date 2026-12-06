@@ -52,6 +52,7 @@ class FDRSettings:
     interaction_model: str = "model0"
     expression_filter_min_count: float | None = None
     expression_filter_min_samples: int = 1
+    exclude_constant_genes: bool = False
 
     def validate(self):
         if self.workflow not in {"both", "all_pairs", "anchor", "genome_all_pairs", "seed_genome"}:
@@ -76,8 +77,10 @@ class FDRSettings:
                 raise ValueError("expression_filter_min_samples must be positive.")
         if self.direction not in {"both", "outgoing", "incoming"}:
             raise ValueError("analysis.direction must be both, outgoing or incoming.")
-        if self.duplicate_gene_method not in {"error", "mean", "median", "robust"}:
-            raise ValueError("duplicate_gene_method must be error, mean, median or robust.")
+        if self.duplicate_gene_method not in {"error", "drop", "mean", "median", "robust"}:
+            raise ValueError("duplicate_gene_method must be error, drop, mean, median or robust.")
+        if not isinstance(self.exclude_constant_genes, bool):
+            raise ValueError("exclude_constant_genes must be true or false.")
         if not isinstance(self.genome_expansion, bool):
             raise ValueError("genome_expansion must be true or false.")
         if any(not np.isfinite(a) or not 0 < a < 1 for a in (self.alpha, *self.comparison_alphas)):
@@ -124,12 +127,16 @@ def load_samples(config):
     """
     if config.dataset.name.lower() == "kutsche":
         raw = load_and_preprocess_data(config.dataset.expression_file)
+        wt_columns = [column for column in raw.columns if "WT" in column]
+        full_library_totals = raw[wt_columns].sum(axis=0)
         if raw.index.has_duplicates:
             if config.analysis.duplicate_gene_method == "error":
                 raise ValueError("Duplicate gene symbols in input; set analysis.duplicate_gene_method explicitly.")
-            raw = aggregate_duplicate_genes(raw, method=config.analysis.duplicate_gene_method)
+            if config.analysis.duplicate_gene_method == "drop":
+                raw = raw.loc[~raw.index.duplicated(keep=False)]
+            else:
+                raw = aggregate_duplicate_genes(raw, method=config.analysis.duplicate_gene_method)
         if config.analysis.expression_filter_min_count is not None:
-            wt_columns = [column for column in raw.columns if "WT" in column]
             required = config.analysis.expression_filter_min_samples
             if required > len(wt_columns):
                 raise ValueError(
@@ -137,10 +144,22 @@ def load_samples(config):
                 )
             retained = (raw[wt_columns] >= config.analysis.expression_filter_min_count).sum(axis=1)
             raw = raw.loc[retained >= required]
-        expression, days, columns = filter_data_wt(
-            raw, normalize=config.preprocessing.normalize,
-            transformed=config.preprocessing.transform,
-        )
+        if config.analysis.exclude_constant_genes:
+            raw = raw.loc[raw[wt_columns].nunique(axis=1, dropna=False) > 1]
+        if str(config.preprocessing.normalize).lower() == "sample_library_size":
+            expression, days, columns = filter_data_wt(
+                raw, normalize="none", transformed="none",
+            )
+            scale = full_library_totals.loc[columns] / full_library_totals.loc[columns].median()
+            expression = expression.div(scale, axis=1)
+            expression = apply_expression_preprocessing(
+                expression, normalize="none", transform=config.preprocessing.transform,
+            )
+        else:
+            expression, days, columns = filter_data_wt(
+                raw, normalize=config.preprocessing.normalize,
+                transformed=config.preprocessing.transform,
+            )
         times = np.array([days[column] for column in columns], dtype=float)
         unique_days, counts = np.unique(times, return_counts=True)
         if not np.array_equal(unique_days, np.arange(5)) or not np.all(counts == 7):
@@ -180,6 +199,32 @@ def load_samples(config):
     return expression.to_numpy(float).T, times, genes, subset, missing
 
 
+def seed_eligibility_summary(config, eligible_genes):
+    """Report seed identifier mapping before and after the eligibility rules."""
+    if not config.seed_gene_file.is_file():
+        return {
+            "identifiers_in_seed_file": 0,
+            "identifiers_present_in_raw_table": 0,
+            "identifiers_absent_from_raw_table": 0,
+            "identifiers_in_eligible_family": 0,
+        }
+    requested = list(dict.fromkeys(config.seed_gene_file.read_text(encoding="utf-8").split()))
+    eligible = set(map(str, eligible_genes))
+    if config.dataset.name.lower() == "kutsche":
+        raw = load_and_preprocess_data(config.dataset.expression_file)
+        available = set(raw.index.astype(str))
+    else:
+        raw = pd.read_csv(config.dataset.expression_file, usecols=["Gene"])
+        available = set(raw["Gene"].astype(str))
+    mapped = [gene for gene in requested if gene in available]
+    return {
+        "identifiers_in_seed_file": len(requested),
+        "identifiers_present_in_raw_table": len(mapped),
+        "identifiers_absent_from_raw_table": len(requested) - len(mapped),
+        "identifiers_in_eligible_family": sum(gene in eligible for gene in mapped),
+    }
+
+
 def input_fingerprint(config, values, times, genes, subset):
     """Identify the exact prepared input and semantic analysis settings."""
     semantic = asdict(config.analysis)
@@ -188,6 +233,8 @@ def input_fingerprint(config, values, times, genes, subset):
     for key in ("genome_shard_pairs", "genome_sort_memory", "genome_sort_threads",
                 "genome_stage", "genome_shards_per_invocation", "report_anchors"):
         semantic.pop(key)
+    if not semantic.get("exclude_constant_genes"):
+        semantic.pop("exclude_constant_genes", None)
     if config.analysis.workflow in {"genome_all_pairs", "seed_genome"}:
         semantic.pop("backend")
     for key in ("batch_size", "max_seconds"):

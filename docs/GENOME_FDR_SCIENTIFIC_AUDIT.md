@@ -257,21 +257,34 @@ The following scientific outputs must be rerun after preprocessing is fixed:
 
 ## Recommended decision path
 
-1. Confirm the collection times and the intended reference-gene identifier
-   mapping, including the 94 requested names absent from the raw table and the
-   two duplicate identifiers.
-2. Use the raw-count audit to choose one primary eligibility-transform pair.
-   A transparent strict candidate is positive in all 35 samples with `log(x)`.
-   A broader candidate is a per-day support rule with `log(1+x)`.
-3. Quantify sequencing-depth sensitivity. Compare the primary pure-log result
-   with one sample-local depth treatment while keeping the gene family fixed.
-4. Run small deterministic pilots for all three models. Check design rank,
+The revised run plan is now fixed as follows:
+
+1. Remove all source rows belonging to the duplicated identifiers `Mar-01` and
+   `Mar-02`, require a positive raw count in all 35 samples, and remove the one
+   constant profile. This produces one ordered family of 22,153 unambiguous and
+   estimable genes for every run.
+2. Use `log(x)` without DESeq normalization as the primary preprocessing.
+3. Use `log(1+x)` on exactly the same 22,153 genes as a transformation
+   sensitivity analysis.
+4. Use full-table sample library totals as a separate sequencing-depth
+   sensitivity: divide each sample by its own total relative to the median total,
+   then apply `log(x)`. The common median only sets the unit and is absorbed by
+   the regression intercept; the varying correction uses the individual
+   sample's own library total.
+5. Report that 2,321 of 2,415 seed identifiers map to the raw table and 2,104 of
+   those belong to the final family. The 94 absent identifiers remain explicitly
+   reported.
+6. Treat directed tests between exactly identical expression profiles as
+   non-estimable through the existing residual guard; retain them conservatively
+   as p=1 placeholders in the multiple-testing family.
+7. Run deterministic pilots for all three models. Check design rank,
    residual floor failures, p-value calibration diagnostics, underflow, leverage,
    heteroscedasticity, and influential observations.
-5. Freeze the preprocessing and test family before fitting the full genome.
-6. Report BH and Storey side by side, with a dependence sensitivity analysis.
-7. Recreate network summaries and marker lists only from the revised runs.
-8. Perform model comparison and consensus analysis after the revised edge
+8. Run the three models under the primary preprocessing, then repeat them for
+   both sensitivities. All nine configurations plan 490,733,256 directed tests.
+9. Report BH and Storey side by side, with a dependence sensitivity analysis.
+10. Recreate network summaries and marker lists only from the revised runs.
+11. Perform model comparison and consensus analysis after the revised edge
    families pass the statistical checks.
 
 ## Statistical references

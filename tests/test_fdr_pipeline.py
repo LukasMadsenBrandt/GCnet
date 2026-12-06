@@ -12,7 +12,14 @@ import statsmodels.api as sm
 from statsmodels.stats.multitest import multipletests
 
 from gene_analysis.analysis.fdr import QuadraticInteraction, benjamini_hochberg, two_sided_t_log_p
-from gene_analysis.pipeline.fdr import FDRRunner, FDRSettings, Family, input_fingerprint, load_samples
+from gene_analysis.pipeline.fdr import (
+    FDRRunner,
+    FDRSettings,
+    Family,
+    input_fingerprint,
+    load_samples,
+    seed_eligibility_summary,
+)
 from gene_analysis.pipeline.runner import PipelineConfig, run_pipeline
 
 
@@ -97,6 +104,58 @@ def test_expression_filter_settings_are_validated():
         FDRSettings(expression_filter_min_count=-1).validate()
     with pytest.raises(ValueError, match="positive"):
         FDRSettings(expression_filter_min_count=10, expression_filter_min_samples=0).validate()
+
+
+def test_fixed_positive_family_and_sample_local_library_scaling(tmp_path):
+    columns = [f"WTd{day}_{replicate}" for day in range(5) for replicate in range(7)]
+    rows = [
+        ("ZEB2", np.arange(1, 36, dtype=float) + 10),
+        ("KEPT", np.arange(1, 36, dtype=float) + 20),
+        ("CONSTANT", np.ones(35)),
+        ("ZERO", np.r_[0.0, np.ones(34)]),
+        ("DUP", np.full(35, 3.0)),
+        ("DUP", np.full(35, 4.0)),
+    ]
+    expression = tmp_path / "counts.tsv"
+    pd.DataFrame([values for _, values in rows], index=[gene for gene, _ in rows], columns=columns).rename_axis(
+        "Gene"
+    ).to_csv(expression, sep="\t")
+    seeds = tmp_path / "seeds.txt"
+    seeds.write_text("ZEB2\nKEPT\nCONSTANT\nABSENT\n", encoding="utf-8")
+    base = {
+        "run_name": "fixed_family",
+        "dataset": {"name": "kutsche", "expression_file": str(expression)},
+        "gene_of_interest": "ZEB2",
+        "seed_gene_file": str(seeds),
+        "preprocessing": {"normalize": "none", "transform": "log"},
+        "analysis": {
+            "mode": "fdr", "workflow": "genome_all_pairs", "backend": "cpu_numpy",
+            "duplicate_gene_method": "drop", "expression_filter_min_count": 1,
+            "expression_filter_min_samples": 35, "exclude_constant_genes": True,
+        },
+    }
+    config = PipelineConfig.from_dict(base)
+    values, _, genes, _, _ = load_samples(config)
+    assert genes == ["ZEB2", "KEPT"]
+    np.testing.assert_allclose(values[:, 0], np.log(rows[0][1]))
+    assert seed_eligibility_summary(config, genes) == {
+        "identifiers_in_seed_file": 4,
+        "identifiers_present_in_raw_table": 3,
+        "identifiers_absent_from_raw_table": 1,
+        "identifiers_in_eligible_family": 2,
+    }
+
+    depth = PipelineConfig.from_dict({
+        **base,
+        "run_name": "fixed_family_depth",
+        "preprocessing": {"normalize": "sample_library_size", "transform": "log"},
+    })
+    scaled, _, scaled_genes, _, _ = load_samples(depth)
+    assert scaled_genes == genes
+    all_raw = np.vstack([values for _, values in rows])
+    totals = all_raw.sum(axis=0)
+    expected = np.log(rows[0][1] / (totals / np.median(totals)))
+    np.testing.assert_allclose(scaled[:, 0], expected)
 
 
 def test_quadratic_batches_match_independent_statsmodels():

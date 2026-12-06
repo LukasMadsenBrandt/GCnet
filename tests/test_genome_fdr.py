@@ -275,6 +275,7 @@ def test_corrupt_raw_checkpoint_is_refused(genome_config, change, message):
     {"genome_shards_per_invocation": 0}, {"backend": "unknown"},
     {"interaction_model": "unknown"},
     {"direction": "unknown"}, {"duplicate_gene_method": "unknown"},
+    {"exclude_constant_genes": "yes"},
     {"genome_expansion": "yes"}, {"alpha": 0}, {"batch_size": 0},
     {"max_seconds": -1},
 ])

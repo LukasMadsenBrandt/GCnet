@@ -16,6 +16,19 @@ def test_log1p_transform_handles_zero_counts():
     assert result.loc["ZEB2", "T3"] == pytest.approx(np.log1p(3.0))
 
 
+def test_log_transform_requires_strictly_positive_counts():
+    positive = pd.DataFrame({"T1": [1.0], "T2": [3.0]}, index=["ZEB2"])
+    result = apply_expression_preprocessing(positive, normalize="none", transform="log")
+    np.testing.assert_allclose(result.loc["ZEB2"], np.log([1.0, 3.0]))
+
+    with pytest.raises(ValueError, match="strictly positive"):
+        apply_expression_preprocessing(
+            pd.DataFrame({"T1": [0.0]}, index=["ZEB2"]),
+            normalize="none",
+            transform="log",
+        )
+
+
 def test_sqrt_transform_is_elementwise():
     df = pd.DataFrame({"T1": [0.0, 4.0], "T2": [9.0, 16.0]}, index=["ZEB2", "MECP2"])
 
@@ -45,6 +58,17 @@ def test_deseq_normalization_uses_median_ratio_size_factors():
     assert result.loc["A", "T1"] == pytest.approx(result.loc["A", "T2"])
     assert result.loc["B", "T1"] == pytest.approx(result.loc["B", "T2"])
     assert result.loc["B", "T1"] == pytest.approx(result.loc["A", "T1"] * 2)
+
+
+def test_sample_library_size_normalization_uses_each_column_total():
+    df = pd.DataFrame({"T1": [10.0, 30.0], "T2": [20.0, 60.0]}, index=["A", "B"])
+
+    result = apply_expression_preprocessing(
+        df, normalize="sample_library_size", transform="none"
+    )
+
+    assert result["T1"].sum() == pytest.approx(result["T2"].sum())
+    assert result.loc["B", "T1"] == pytest.approx(3 * result.loc["A", "T1"])
 
 
 def test_aggregate_duplicate_genes_uses_configured_method():
