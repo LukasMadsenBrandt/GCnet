@@ -192,10 +192,15 @@ def _diagnostic_view_sql(
 def _common_pairs(
     runs: dict[str, dict], method: str, cutoff: float, output: Path
 ) -> dict:
-    parquet = output / f"common_pairs_{method}_q4_12e-7.parquet"
-    csv = output / f"common_pairs_{method}_q4_12e-7.csv"
+    parquet = output / f"common_pairs_{method}_shared_cutoff.parquet"
+    csv = output / f"common_pairs_{method}_shared_cutoff.csv"
     summary_path = output / "common_pairs_summary.json"
     database = output / "common_pairs.duckdb"
+    # Older versions embedded the original 4.12e-7 default in the filename even
+    # when callers supplied another cutoff. Remove those misleading names when a
+    # package is regenerated; the exact cutoff lives in the summary and README.
+    (output / f"common_pairs_{method}_q4_12e-7.parquet").unlink(missing_ok=True)
+    (output / f"common_pairs_{method}_q4_12e-7.csv").unlink(missing_ok=True)
     parquet.unlink(missing_ok=True)
     csv.unlink(missing_ok=True)
     with duckdb.connect(str(database)) as connection:
@@ -385,7 +390,7 @@ def package(
         "describes reachability through paths and does not imply a direct edge at a stricter "
         "cutoff. `automatic_marker_overlap.csv` tests whether Model 1's directed marker "
         "connections are subsets of the corresponding Model 0 and Model 2 lists.\n\n"
-        f"`common_pairs_{method}_q4_12e-7` contains directed pairs significant in all "
+        f"`common_pairs_{method}_shared_cutoff` contains directed pairs significant in all "
         f"three models at the shared {method} q-value cutoff {common_cutoff:g}, with each "
         "model's coefficients, p/q-values, AIC, BIC, adjusted R-squared, and available "
         "residual-normality diagnostics. `common_pairs_summary.json` reports whether any "

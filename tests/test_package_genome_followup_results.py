@@ -119,7 +119,7 @@ def test_followup_package_exports_marker_common_and_component_files(tmp_path):
     assert overlap.model1_is_subset_of_both.all()
     assert overlap.loc[overlap.marker.eq("ZEB2"), "all_three_connections"].iloc[0] == 2
 
-    common = pd.read_parquet(output / "common_pairs_storey_q4_12e-7.parquet")
+    common = pd.read_parquet(output / "common_pairs_storey_shared_cutoff.parquet")
     assert len(common) == 12
     assert {"model0_aic", "model1_bic", "model2_adjusted_r_squared"} <= set(common)
     assert common.model0_shapiro_p_value.notna().all()
