@@ -36,6 +36,8 @@ def test_common_normality_adjustment_and_augmentation_use_shared_rows(tmp_path):
         frame.to_parquet(paths[model], index=False)
 
     parquet, csv = _augment_common(common_path, paths, tmp_path)
+    assert parquet.name == "common_with_common_normality.parquet"
+    assert csv.name == "common_with_common_normality.csv"
     result = pd.read_parquet(parquet)
     assert len(result) == 2
     assert result.model0_shapiro_w.iloc[0] == 0.9

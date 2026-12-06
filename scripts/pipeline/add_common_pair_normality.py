@@ -158,8 +158,8 @@ def _compute_model(
 def _augment_common(
     common: Path, normality: dict[str, Path], output: Path
 ) -> tuple[Path, Path]:
-    parquet = output / "common_pairs_storey_q4_12e-7_with_common_normality.parquet"
-    csv = output / "common_pairs_storey_q4_12e-7_with_common_normality.csv"
+    parquet = output / f"{common.stem}_with_common_normality.parquet"
+    csv = output / f"{common.stem}_with_common_normality.csv"
     parquet.unlink(missing_ok=True)
     csv.unlink(missing_ok=True)
     excluded = ", ".join(
