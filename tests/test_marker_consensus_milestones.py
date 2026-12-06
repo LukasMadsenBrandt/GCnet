@@ -2,7 +2,9 @@ import json
 
 import pandas as pd
 
-from scripts.pipeline.run_marker_consensus_milestones import plan, run_one
+import numpy as np
+
+from scripts.pipeline.run_marker_consensus_milestones import _stability, plan, run_one
 
 
 def test_marker_consensus_uses_one_unweighted_graph_for_all_markers(tmp_path):
@@ -34,3 +36,23 @@ def test_marker_consensus_uses_one_unweighted_graph_for_all_markers(tmp_path):
     assert set(profile.gene) == set(nodes.gene)
     assert profile.coassociation_frequency.between(0, 1).all()
     assert plan(milestone, (80,))["milestones"][0]["nodes"] == 7
+
+
+def test_stability_uses_absolute_change_and_requested_module_overlap():
+    previous = np.array([[0.0, 1.0, .9, .8, .6, .1]])
+    current = np.array([[.01, 1.0, .91, .81, .61, .1]])
+    result = _stability(
+        previous,
+        current,
+        quantile=.9,
+        top_fraction=.5,
+        relative_tolerance=.05,
+        top_overlap_threshold=95,
+        absolute_tolerance=.05,
+        module_overlap_threshold=90,
+        membership_thresholds=(.5, .8, .9),
+    )[0]
+    assert result["quantile_relative_change"] > 1_000_000
+    assert result["quantile_absolute_change"] <= .05
+    assert result["minimum_module_overlap_percent"] == 100
+    assert result["stable"] is True

@@ -112,26 +112,48 @@ def _stability(
     *,
     quantile: float,
     top_fraction: float,
-    tolerance: float,
-    overlap_threshold: float,
+    relative_tolerance: float,
+    top_overlap_threshold: float,
+    absolute_tolerance: float,
+    module_overlap_threshold: float,
+    membership_thresholds: tuple[float, ...],
 ) -> list[dict]:
     rows = []
     k = max(1, int(round(current.shape[1] * top_fraction)))
     for marker_index in range(current.shape[0]):
         before = previous[marker_index]
         after = current[marker_index]
-        relative = np.abs(after - before) / np.maximum(before, 1e-9)
+        absolute = np.abs(after - before)
+        relative = absolute / np.maximum(before, 1e-9)
+        q_absolute = float(np.quantile(absolute, quantile))
         q_relative = float(np.quantile(relative, quantile))
         before_top = set(np.argpartition(before, -k)[-k:])
         after_top = set(np.argpartition(after, -k)[-k:])
         overlap = 100.0 * len(before_top & after_top) / k
+        module_overlaps = {}
+        for threshold in membership_thresholds:
+            before_module = set(np.flatnonzero(before >= threshold))
+            after_module = set(np.flatnonzero(after >= threshold))
+            union = before_module | after_module
+            module_overlaps[f"{int(round(100 * threshold))}pct"] = (
+                100.0 * len(before_module & after_module) / len(union)
+                if union else 100.0
+            )
+        minimum_module_overlap = min(module_overlaps.values())
+        absolute_passed = q_absolute <= absolute_tolerance
+        module_overlap_passed = minimum_module_overlap >= module_overlap_threshold
         rows.append({
+            "quantile_absolute_change": q_absolute,
             "quantile_relative_change": q_relative,
             "top_gene_overlap_percent": overlap,
             "top_k": k,
-            "relative_change_passed": q_relative <= tolerance,
-            "top_overlap_passed": overlap >= overlap_threshold,
-            "stable": q_relative <= tolerance and overlap >= overlap_threshold,
+            "relative_change_passed_diagnostic": q_relative <= relative_tolerance,
+            "top_overlap_passed_diagnostic": overlap >= top_overlap_threshold,
+            "module_overlap_percent": module_overlaps,
+            "minimum_module_overlap_percent": minimum_module_overlap,
+            "absolute_change_passed": absolute_passed,
+            "module_overlap_passed": module_overlap_passed,
+            "stable": absolute_passed and module_overlap_passed,
         })
     return rows
 
@@ -167,6 +189,9 @@ def _write_outputs(
     membership_thresholds: tuple[float, ...],
     graph: nx.Graph,
     elapsed: float,
+    stability_quantile: float,
+    absolute_stability_tolerance: float,
+    module_overlap_threshold: float,
 ) -> list[dict]:
     summaries = []
     for marker_index, marker in enumerate(markers):
@@ -206,6 +231,13 @@ def _write_outputs(
         "runs": completed_runs,
         "stable": stable,
         "membership_thresholds": list(membership_thresholds),
+        "stopping_rule": (
+            "all markers pass the absolute-frequency-change quantile and the "
+            "minimum membership-set overlap across configured thresholds"
+        ),
+        "stability_quantile": stability_quantile,
+        "absolute_stability_tolerance": absolute_stability_tolerance,
+        "module_overlap_threshold_percent": module_overlap_threshold,
         "elapsed_seconds": elapsed,
         "stability": {marker: row for marker, row in zip(markers, stability_rows)},
     }
@@ -227,6 +259,8 @@ def run_one(
     stability_tolerance: float = 0.05,
     top_fraction: float = 0.05,
     top_overlap_threshold: float = 95.0,
+    absolute_stability_tolerance: float = 0.05,
+    module_overlap_threshold: float = 90.0,
     membership_thresholds: tuple[float, ...] = DEFAULT_MEMBERSHIP_THRESHOLDS,
 ) -> list[dict]:
     started = time.perf_counter()
@@ -275,8 +309,11 @@ def run_one(
                 frequencies,
                 quantile=stability_quantile,
                 top_fraction=top_fraction,
-                tolerance=stability_tolerance,
-                overlap_threshold=top_overlap_threshold,
+                relative_tolerance=stability_tolerance,
+                top_overlap_threshold=top_overlap_threshold,
+                absolute_tolerance=absolute_stability_tolerance,
+                module_overlap_threshold=module_overlap_threshold,
+                membership_thresholds=membership_thresholds,
             )
             stable = all(row["stable"] for row in stability_rows)
         progress = {
@@ -300,6 +337,7 @@ def run_one(
     return _write_outputs(
         output, coverage, nodes, markers, frequencies, completed_runs, stable,
         stability_rows, membership_thresholds, graph, time.perf_counter() - started,
+        stability_quantile, absolute_stability_tolerance, module_overlap_threshold,
     )
 
 
@@ -368,6 +406,8 @@ def main() -> None:
     parser.add_argument("--stability-tolerance", type=float, default=.05)
     parser.add_argument("--top-fraction", type=float, default=.05)
     parser.add_argument("--top-overlap-threshold", type=float, default=95.0)
+    parser.add_argument("--absolute-stability-tolerance", type=float, default=.05)
+    parser.add_argument("--module-overlap-threshold", type=float, default=90.0)
     parser.add_argument("--membership-thresholds", type=float, nargs="+", default=DEFAULT_MEMBERSHIP_THRESHOLDS)
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
@@ -386,6 +426,8 @@ def main() -> None:
             stability_tolerance=args.stability_tolerance,
             top_fraction=args.top_fraction,
             top_overlap_threshold=args.top_overlap_threshold,
+            absolute_stability_tolerance=args.absolute_stability_tolerance,
+            module_overlap_threshold=args.module_overlap_threshold,
             membership_thresholds=tuple(args.membership_thresholds),
         ))
     _write_combined(
