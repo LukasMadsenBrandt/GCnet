@@ -93,7 +93,10 @@ def export_common_raw_counts(
     seed_gene_counts = seed["Gene"].astype(str).value_counts()
     summary = {
         "schema": 1,
-        "definition": "strictly positive raw count in every one of the 35 WT samples",
+        "selection_rule": (
+            "gene row has a strictly positive raw count in every one of the "
+            "35 independent WT biological samples"
+        ),
         "expression_file": str(expression_file),
         "seed_file": str(seed_file),
         "wt_samples": len(wt_columns),
@@ -102,14 +105,18 @@ def export_common_raw_counts(
         "source_rows": len(counts),
         "source_unique_gene_identifiers": int(counts["Gene"].astype(str).nunique()),
         "seed_names_in_file": len(seeds),
-        "genome_common_rows": len(genome),
-        "genome_common_unique_gene_identifiers": int(len(genome_gene_counts)),
-        "genome_common_duplicated_identifier_rows": int(
+        "genome_rows_detected_in_every_sample": len(genome),
+        "genome_unique_gene_identifiers_detected_in_every_sample": int(
+            len(genome_gene_counts)
+        ),
+        "genome_detected_rows_with_duplicated_identifiers": int(
             genome_gene_counts[genome_gene_counts > 1].sum()
         ),
-        "seed_common_rows": len(seed),
-        "seed_common_unique_gene_identifiers": int(len(seed_gene_counts)),
-        "seed_common_duplicated_identifier_rows": int(
+        "seed_rows_detected_in_every_sample": len(seed),
+        "seed_unique_gene_identifiers_detected_in_every_sample": int(
+            len(seed_gene_counts)
+        ),
+        "seed_detected_rows_with_duplicated_identifiers": int(
             seed_gene_counts[seed_gene_counts > 1].sum()
         ),
         "files": files,
@@ -118,12 +125,12 @@ def export_common_raw_counts(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
     (output_dir / "README.md").write_text(
-        "# Common-gene raw-count matrices\n\n"
-        "A row is included only when its raw count is strictly positive in every "
-        "one of the 35 WT biological samples. No normalization, logarithm, "
+        "# Raw-count matrices for genes detected in every sample\n\n"
+        "A gene row is included only when its raw count is strictly positive in "
+        "every one of the 35 independent WT biological samples. No normalization, logarithm, "
         "aggregation, imputation, or duplicate-gene collapsing is applied.\n\n"
-        "The five `genome_day_*` files contain the qualifying genome-scale rows. "
-        "The five `seed_day_*` files contain the subset whose gene identifier is "
+        "The five `genome_day_*` files contain the genome-scale gene rows detected "
+        "in all 35 samples. The five `seed_day_*` files contain the subset whose gene identifier is "
         "listed in the seed file. Each CSV has one `Gene` identifier column and "
         "seven raw-count columns, one for each independent biological replicate "
         "on that day. Source-row order is preserved. If the source matrix repeats "

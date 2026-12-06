@@ -37,8 +37,8 @@ def test_exports_untransformed_daily_matrices_for_everywhere_observed_rows(tmp_p
 
     summary = json.loads((output / "summary.json").read_text())
     assert summary["wt_samples"] == 35
-    assert summary["genome_common_rows"] == 3
-    assert summary["genome_common_unique_gene_identifiers"] == 2
-    assert summary["genome_common_duplicated_identifier_rows"] == 2
-    assert summary["seed_common_rows"] == 1
+    assert summary["genome_rows_detected_in_every_sample"] == 3
+    assert summary["genome_unique_gene_identifiers_detected_in_every_sample"] == 2
+    assert summary["genome_detected_rows_with_duplicated_identifiers"] == 2
+    assert summary["seed_rows_detected_in_every_sample"] == 1
     assert summary["seed_names_in_file"] == 3
