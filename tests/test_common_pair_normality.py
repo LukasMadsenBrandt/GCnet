@@ -44,3 +44,10 @@ def test_common_normality_adjustment_and_augmentation_use_shared_rows(tmp_path):
     assert result.model2_shapiro_w.iloc[0] == 0.92
     assert (result.filter(like="shapiro_p_value") >= 0).all().all()
     assert len(pd.read_csv(csv)) == 2
+
+    plain_path = tmp_path / "plain.parquet"
+    common[["pair_id", "source_id", "target_id"]].to_parquet(plain_path, index=False)
+    plain_parquet, _plain_csv = _augment_common(plain_path, paths, tmp_path)
+    plain = pd.read_parquet(plain_parquet)
+    assert len(plain) == 2
+    assert plain.model1_shapiro_storey_q_value.tolist() == [0.15, 0.15]

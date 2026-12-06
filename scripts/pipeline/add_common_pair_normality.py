@@ -162,9 +162,6 @@ def _augment_common(
     csv = output / f"{common.stem}_with_common_normality.csv"
     parquet.unlink(missing_ok=True)
     csv.unlink(missing_ok=True)
-    excluded = ", ".join(
-        f"{model}_{column}" for model in MODELS for column in NORMALITY_COLUMNS
-    )
     joins = []
     columns = []
     for model in MODELS:
@@ -175,13 +172,28 @@ def _augment_common(
         columns.extend(
             f"{alias}.{column} AS {model}_{column}" for column in NORMALITY_COLUMNS
         )
-    query = f"""
-        SELECT common.* EXCLUDE ({excluded}), {', '.join(columns)}
-        FROM read_parquet({_quote(common)}) common
-        {' '.join(joins)}
-        ORDER BY pair_id
-    """
     with duckdb.connect() as connection:
+        available = {
+            row[0]
+            for row in connection.execute(
+                f"DESCRIBE SELECT * FROM read_parquet({_quote(common)})"
+            ).fetchall()
+        }
+        excluded = [
+            f"{model}_{column}"
+            for model in MODELS
+            for column in NORMALITY_COLUMNS
+            if f"{model}_{column}" in available
+        ]
+        common_columns = (
+            f"common.* EXCLUDE ({', '.join(excluded)})" if excluded else "common.*"
+        )
+        query = f"""
+            SELECT {common_columns}, {', '.join(columns)}
+            FROM read_parquet({_quote(common)}) common
+            {' '.join(joins)}
+            ORDER BY pair_id
+        """
         connection.execute(
             f"COPY ({query}) TO {_quote(parquet)} "
             "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 131072)"
