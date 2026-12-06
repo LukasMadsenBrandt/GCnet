@@ -222,8 +222,6 @@ def export_milestones(
             row[f"{key}_outgoing_neighbors"] = int(values[offset + 1])
             row[f"{key}_distinct_neighbors"] = int(values[offset + 2])
             offset += 3
-        rows.append(row)
-
         label = f"{int(round(100 * fraction)):03d}pct"
         component = membership[position]
         node_frame = genes.loc[component].copy()
@@ -236,6 +234,15 @@ def export_milestones(
         selected &= component[arrays["target_id"]]
         source = arrays["source_id"][selected].astype(np.int32, copy=False)
         target = arrays["target_id"][selected].astype(np.int32, copy=False)
+        undirected_keys = (
+            np.minimum(source, target).astype(np.int64) * len(genes)
+            + np.maximum(source, target)
+        )
+        row["largest_component_directed_connections"] = int(selected.sum())
+        row["largest_component_undirected_pairs"] = int(
+            len(np.unique(undirected_keys))
+        )
+        rows.append(row)
         edge_table = pa.table({
             "pair_id": arrays["pair_id"][selected],
             "source_id": source,

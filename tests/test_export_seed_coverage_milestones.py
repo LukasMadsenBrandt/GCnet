@@ -36,6 +36,8 @@ def test_exports_exact_complete_tie_seed_coverage_milestones(tmp_path):
     np.testing.assert_allclose(summary.cutoff, [.01, .02, .03])
     assert summary.directed_connections.tolist() == [1, 3, 4]
     assert summary.seed_genes_in_largest_component.tolist() == [2, 3, 4]
+    assert summary.largest_component_directed_connections.tolist() == [1, 3, 4]
+    assert summary.largest_component_undirected_pairs.tolist() == [1, 2, 3]
     assert summary.zeb2_distinct_neighbors.tolist() == [1, 1, 1]
     assert len(pd.read_parquet(
         output / "largest_component_100pct_directed_edges.parquet"
