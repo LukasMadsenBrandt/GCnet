@@ -81,6 +81,14 @@ def export_common_raw_counts(
     seed = genome.loc[genome["Gene"].astype(str).isin(seeds)].copy()
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    detected_gene_counts = genome["Gene"].astype(str).value_counts()
+    duplicated_detected = set(detected_gene_counts[detected_gene_counts > 1].index)
+    duplicate_rows = genome.loc[
+        genome["Gene"].astype(str).isin(duplicated_detected), ["Gene", *wt_columns]
+    ].copy()
+    duplicate_rows.insert(0, "SourceRow", duplicate_rows.index.astype(np.int64))
+    duplicate_rows.to_csv(output_dir / "duplicate_gene_rows.csv", index=False)
+
     files: dict[str, str] = {}
     for day in range(5):
         columns = sample_metadata.loc[sample_metadata["Day"] == day, "Sample"].tolist()
@@ -89,8 +97,9 @@ def export_common_raw_counts(
             frame[["Gene", *columns]].to_csv(path, index=False)
             files[f"{scale}_day_{day}"] = path.name
 
-    genome_gene_counts = genome["Gene"].astype(str).value_counts()
+    genome_gene_counts = detected_gene_counts
     seed_gene_counts = seed["Gene"].astype(str).value_counts()
+    source_names = set(counts["Gene"].astype(str))
     summary = {
         "schema": 1,
         "selection_rule": (
@@ -105,6 +114,8 @@ def export_common_raw_counts(
         "source_rows": len(counts),
         "source_unique_gene_identifiers": int(counts["Gene"].astype(str).nunique()),
         "seed_names_in_file": len(seeds),
+        "seed_names_present_in_source": len(seeds & source_names),
+        "seed_names_absent_from_source": len(seeds - source_names),
         "genome_rows_detected_in_every_sample": len(genome),
         "genome_unique_gene_identifiers_detected_in_every_sample": int(
             len(genome_gene_counts)
@@ -120,6 +131,7 @@ def export_common_raw_counts(
             seed_gene_counts[seed_gene_counts > 1].sum()
         ),
         "files": files,
+        "duplicate_gene_rows_file": "duplicate_gene_rows.csv",
     }
     (output_dir / "summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
@@ -135,7 +147,9 @@ def export_common_raw_counts(
         "seven raw-count columns, one for each independent biological replicate "
         "on that day. Source-row order is preserved. If the source matrix repeats "
         "a gene identifier, those rows remain separate and the duplicate counts are "
-        "reported in `summary.json`.\n",
+        "reported in `summary.json`. `duplicate_gene_rows.csv` lists every such row "
+        "with its original source-row number and all 35 raw counts, so the ambiguity "
+        "can be resolved without silently averaging or discarding measurements.\n",
         encoding="utf-8",
     )
     return output_dir
