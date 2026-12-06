@@ -337,6 +337,7 @@ def run_multiple_louvain_parallel(
     existing_partitions=None,
     n_workers=None,
     batch_per_worker=True,
+    random_seed_offset=0,
 ):
     """
     Run Louvain multiple times in parallel using processes.
@@ -354,6 +355,10 @@ def run_multiple_louvain_parallel(
     batch_per_worker : bool
         If True, each worker will handle a chunk of seeds in one task
         (reduces IPC overhead). If False, one seed per task.
+    random_seed_offset : int
+        Added to every newly generated seed. This allows independent batches
+        to continue the deterministic seed sequence without retaining all
+        earlier partitions.
 
     Returns
     -------
@@ -377,13 +382,24 @@ def run_multiple_louvain_parallel(
     if n_workers is None:
         n_workers = os.cpu_count() or 1
 
-    seeds = list(range(start_seed, n_runs))
+    seeds = list(range(random_seed_offset + start_seed, random_seed_offset + n_runs))
 
     logger.info(
         "Running Louvain %d->%d (adding %d runs) with %d worker(s)...",
         start_seed, n_runs, n_new, n_workers
     )
     t0 = time.perf_counter()
+
+    # Avoid copying a large graph into a child process when parallelism is not
+    # requested.  This is important for genome-scale marker consensus runs.
+    if n_workers == 1:
+        parts = []
+        for seed in seeds:
+            parts.append(community_louvain.best_partition(G_undirected, random_state=seed))
+        partitions.extend(parts)
+        elapsed = time.perf_counter() - t0
+        logger.info("Louvain runs complete: %d partitions total (%.2fs)", len(partitions), elapsed)
+        return partitions
 
     # Start process pool after G_undirected is created
     with ProcessPoolExecutor(
