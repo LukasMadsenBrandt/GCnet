@@ -102,15 +102,27 @@ the low-count tail. The transform and eligibility rule must therefore be chosen
 together. A strict positive-in-all-samples family permits `log(x)`; a broader
 family requires `log(1+x)` or an explicitly justified treatment of zeros.
 
-A deterministic pilot on 65,536 directed pairs from the strict family supports
-this distinction. Across the three models, the Spearman correlation between
-the raw p-value rankings from `log(x)` and `log(1+x)` is 0.995 to 0.998, and 9
-to 113 pairs change sides at raw p <= 1e-6. In contrast, sample-local
+A deterministic pilot on 65,536 unique directed pairs from the strict family
+supports this distinction. All four rows belonging to the duplicated `Mar-01`
+and `Mar-02` identifiers were excluded. `RPS24P18`, whose count is exactly 1 in
+all 35 samples, was also excluded because a constant profile is not estimable.
+The resulting pilot family contains 22,153 genes, and the pair sample covers
+every gene as both predictor and target. Across the three models, the Spearman
+correlation between the raw p-value rankings from `log(x)` and `log(1+x)` is
+0.995 to 0.998, and 13 to 110 pairs change sides at raw p <= 1e-6. In contrast, sample-local
 library scaling gives correlations of 0.621 to 0.875 with `log(x)`, and the old
 DESeq route gives 0.518 to 0.778. Sequencing-depth treatment is therefore a
 larger sensitivity than the choice between the two log transforms once the
 family is restricted to universally detected genes. These sampled raw-p counts
 are diagnostics only; they are not adjusted results or full-network estimates.
+
+Seven groups, containing 25 genes in total, have exactly identical expression
+profiles across all 35 samples. The sampled tests between members of these
+groups were rejected by the numerical residual guard, as expected, because an
+identical predictor and target profile produces zero residual variance. Model 1
+also has a small number of predictor-squared designs that are rank deficient.
+Every failed pair in the pilot was explained by one of these two known causes;
+there were no unexplained numerical failures and no p-value underflow to zero.
 
 ## Regression models
 

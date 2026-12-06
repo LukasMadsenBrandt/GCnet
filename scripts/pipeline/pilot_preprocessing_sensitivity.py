@@ -19,7 +19,44 @@ from gene_analysis.analysis.preprocessing import apply_expression_preprocessing
 from scripts.pipeline.export_common_raw_counts import parse_wt_samples
 
 
-def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Path:
+def _covering_pair_sample(genes: int, pairs: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return unique directed pairs covering every gene in both positions."""
+    if genes < 3:
+        raise ValueError("Need at least three genes for a covering directed-pair sample.")
+    if pairs < 2 * genes:
+        raise ValueError("pairs must be at least twice the gene count to guarantee coverage.")
+    total = genes * (genes - 1)
+    if pairs > total:
+        raise ValueError("pairs exceeds the number of unique directed non-self pairs.")
+
+    source = np.arange(genes, dtype=np.int64)
+    initial_source = np.concatenate((source, source))
+    initial_target = np.concatenate(((source + 1) % genes, (source - 1) % genes))
+    selected = {
+        int(left * genes + right)
+        for left, right in zip(initial_source, initial_target)
+    }
+    generator = np.random.default_rng(seed)
+    while len(selected) < pairs:
+        needed = pairs - len(selected)
+        left = generator.integers(0, genes, size=max(needed * 2, 1024), dtype=np.int64)
+        right = generator.integers(0, genes - 1, size=len(left), dtype=np.int64)
+        right += right >= left
+        for pair in left * genes + right:
+            selected.add(int(pair))
+            if len(selected) == pairs:
+                break
+    encoded = np.fromiter(selected, dtype=np.int64, count=pairs)
+    return encoded // genes, encoded % genes
+
+
+def run_pilot(
+    expression_file: Path,
+    seed_file: Path,
+    output: Path,
+    pairs: int,
+    seed: int,
+) -> Path:
     if pairs < 1:
         raise ValueError("pairs must be positive")
     header = pd.read_csv(expression_file, sep="\t", nrows=0).columns.tolist()
@@ -33,14 +70,33 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
     if not np.isfinite(raw.to_numpy()).all() or (raw.to_numpy() < 0).any():
         raise ValueError("Raw WT counts must be finite and nonnegative.")
     library_totals = raw.sum(axis=0).to_numpy(float)
+    seed_names = {
+        value.strip()
+        for value in seed_file.read_text(encoding="utf-8").splitlines()
+        if value.strip()
+    }
+    source_names = set(raw.index.astype(str))
 
     duplicated = raw.index.duplicated(keep=False)
+    duplicated_identifiers = sorted(set(raw.index[duplicated].astype(str)))
     raw = raw.loc[~duplicated]
     raw = raw.loc[(raw > 0).all(axis=1)]
+    constant_profile = raw.nunique(axis=1) == 1
+    constant_profile_identifiers = sorted(raw.index[constant_profile].astype(str))
+    raw = raw.loc[~constant_profile]
     if len(raw) < 2:
         raise ValueError("Need at least two unambiguously identified, universally detected genes.")
 
     values = raw.to_numpy(float).T
+    profile_hash = pd.util.hash_pandas_object(raw, index=False).to_numpy(np.uint64)
+    profile_groups = (
+        pd.DataFrame({"gene": raw.index.astype(str), "profile_hash": profile_hash})
+        .groupby("profile_hash", sort=False).gene.agg(list)
+    )
+    identical_profile_groups = [
+        sorted(group) for group in profile_groups if len(group) > 1
+    ]
+    identical_profile_groups.sort(key=lambda group: (-len(group), group))
     times = metadata.Day.to_numpy(float)
     median_library_total = float(np.median(library_totals))
     matrices = {
@@ -54,10 +110,8 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
         ).to_numpy(float).T,
     }
 
-    generator = np.random.default_rng(seed)
-    source = generator.integers(0, len(raw), size=pairs, dtype=np.int64)
-    target = generator.integers(0, len(raw) - 1, size=pairs, dtype=np.int64)
-    target += target >= source
+    source, target = _covering_pair_sample(len(raw), pairs, seed)
+    identical_profile_pair = profile_hash[source] == profile_hash[target]
     result = {
         "schema": 1,
         "scope": (
@@ -69,7 +123,28 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
             "pairs are not a multiple-testing result or an estimate of the full network size."
         ),
         "genes": len(raw),
+        "every_gene_covered_as_predictor": bool(
+            np.array_equal(np.unique(source), np.arange(len(raw)))
+        ),
+        "every_gene_covered_as_target": bool(
+            np.array_equal(np.unique(target), np.arange(len(raw)))
+        ),
         "excluded_source_rows_with_duplicated_identifier": int(duplicated.sum()),
+        "excluded_duplicated_identifiers": duplicated_identifiers,
+        "excluded_constant_profile_identifiers": constant_profile_identifiers,
+        "identical_expression_profile_groups": identical_profile_groups,
+        "genes_in_identical_expression_profile_groups": int(sum(
+            len(group) for group in identical_profile_groups
+        )),
+        "sampled_pairs_with_identical_expression_profiles": int(
+            identical_profile_pair.sum()
+        ),
+        "seed_mapping": {
+            "identifiers_in_seed_file": len(seed_names),
+            "identifiers_present_in_raw_table": len(seed_names & source_names),
+            "identifiers_absent_from_raw_table": len(seed_names - source_names),
+            "identifiers_in_pilot_family": len(seed_names & set(raw.index.astype(str))),
+        },
         "sampled_directed_pairs": pairs,
         "random_seed": seed,
         "library_total": {
@@ -80,6 +155,10 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
         },
         "models": {},
         "comparisons_to_log_raw": {},
+        "primary_preprocessing_comparison": ["log_raw", "log1p_raw"],
+        "depth_sensitivity_preprocessing": [
+            "log_sample_local_library_scaled", "old_deseq_log1p_on_fixed_family"
+        ],
     }
 
     stored = {}
@@ -91,15 +170,27 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
             model = QuadraticInteraction(
                 matrix, times, backend="cpu_numpy", model=model_name
             )
-            _coefficient, _standard_error, _statistic, p_value = model.fit(
+            coefficient, standard_error, statistic, p_value = model.fit(
                 source, target
             )
             valid = np.isfinite(p_value)
             finite = p_value[valid]
+            predictor_valid = np.asarray(model.predictor_valid)
+            invalid_predictor_pairs = int((~predictor_valid[source]).sum())
+            identical_failed_pairs = int((~valid & identical_profile_pair).sum())
             stored[model_name][preprocessing] = p_value
+            stored[model_name][preprocessing + "_coefficient"] = coefficient
+            stored[model_name][preprocessing + "_standard_error"] = standard_error
             result["models"][model_name][preprocessing] = {
                 "valid_pairs": int(valid.sum()),
                 "failed_pairs": int((~valid).sum()),
+                "failed_pairs_from_rank_deficient_predictor": invalid_predictor_pairs,
+                "failed_pairs_with_identical_expression_profiles": identical_failed_pairs,
+                "remaining_failed_pairs_after_known_causes": int(
+                    (~valid).sum() - invalid_predictor_pairs - identical_failed_pairs
+                ),
+                "zero_p_values": int((finite == 0).sum()),
+                "smallest_positive_p_value": float(finite[finite > 0].min()),
                 "p_value_quantiles": dict(zip(
                     ("minimum", "q001", "q01", "q05", "median", "q95", "maximum"),
                     map(float, np.quantile(finite, [0, 0.001, 0.01, 0.05, 0.5, 0.95, 1])),
@@ -108,15 +199,20 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
                     str(threshold): int((finite <= threshold).sum())
                     for threshold in thresholds
                 },
-                "valid_predictor_designs": int(np.asarray(model.predictor_valid).sum()),
+                "valid_predictor_designs": int(predictor_valid.sum()),
                 "rank_deficient_predictor_designs": int(
-                    (~np.asarray(model.predictor_valid)).sum()
+                    (~predictor_valid).sum()
                 ),
             }
 
         baseline = stored[model_name]["log_raw"]
+        baseline_coefficient = stored[model_name]["log_raw_coefficient"]
+        baseline_standard_error = stored[model_name]["log_raw_standard_error"]
         comparisons = {}
-        for preprocessing, p_value in stored[model_name].items():
+        for preprocessing in matrices:
+            p_value = stored[model_name][preprocessing]
+            coefficient = stored[model_name][preprocessing + "_coefficient"]
+            standard_error = stored[model_name][preprocessing + "_standard_error"]
             common = np.isfinite(baseline) & np.isfinite(p_value)
             baseline_safe = np.maximum(baseline[common], np.finfo(float).tiny)
             candidate_safe = np.maximum(p_value[common], np.finfo(float).tiny)
@@ -131,6 +227,15 @@ def run_pilot(expression_file: Path, output: Path, pairs: int, seed: int) -> Pat
                 "raw_p_le_1e-6_disagreements": int(np.count_nonzero(
                     (baseline[common] <= 1e-6) != (p_value[common] <= 1e-6)
                 )),
+                "spearman_coefficient_rank": float(spearmanr(
+                    baseline_coefficient[common], coefficient[common]
+                ).statistic),
+                "median_absolute_coefficient_difference": float(np.median(np.abs(
+                    baseline_coefficient[common] - coefficient[common]
+                ))),
+                "spearman_standard_error_rank": float(spearmanr(
+                    baseline_standard_error[common], standard_error[common]
+                ).statistic),
             }
         result["comparisons_to_log_raw"][model_name] = comparisons
 
@@ -145,6 +250,9 @@ def main() -> None:
         "--expression-file", type=Path,
         default=Path("Data/Kutsche/Kutsche_Counts.txt"),
     )
+    parser.add_argument(
+        "--seed-file", type=Path, default=Path("Data/Kutsche/unique_genes.txt")
+    )
     parser.add_argument("--pairs", type=int, default=65_536)
     parser.add_argument("--seed", type=int, default=20_261_206)
     parser.add_argument(
@@ -152,7 +260,9 @@ def main() -> None:
         default=Path("results/pipeline/kutsche_preprocessing_audit/preprocessing_pilot.json"),
     )
     args = parser.parse_args()
-    print(run_pilot(args.expression_file, args.output, args.pairs, args.seed))
+    print(run_pilot(
+        args.expression_file, args.seed_file, args.output, args.pairs, args.seed
+    ))
 
 
 if __name__ == "__main__":
