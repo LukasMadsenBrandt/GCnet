@@ -15,6 +15,33 @@ import pyarrow.parquet as pq
 from numba import njit
 
 
+def _write_tradeoff_plot(summary: pd.DataFrame, output: Path) -> None:
+    """Plot seed coverage against q times the selected directed-pair count."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    x = summary["target_seed_coverage_percent"].to_numpy(dtype=float)
+    y = summary["q_times_selected_directed_connections"].to_numpy(dtype=float)
+    figure, axes = plt.subplots(1, 2, figsize=(12, 4.8), constrained_layout=True)
+    for axis, scale, title in (
+        (axes[0], "linear", "Linear scale"),
+        (axes[1], "log", "Logarithmic scale"),
+    ):
+        axis.plot(x, y, marker="o", linewidth=2)
+        axis.set_yscale(scale)
+        axis.set_xlabel("Target seed-gene coverage (%)")
+        axis.set_ylabel("q × selected directed connections (q × R)")
+        axis.set_title(title)
+        axis.grid(True, alpha=.3)
+        axis.set_xticks(x)
+    figure.suptitle("Model 1 seed coverage versus expected false-edge quantity")
+    for suffix in ("png", "svg", "pdf"):
+        figure.savefig(output / f"seed_coverage_q_times_r.{suffix}", dpi=180)
+    plt.close(figure)
+
+
 @njit(cache=True)
 def _root(parent, node):
     while parent[node] != node:
@@ -147,6 +174,7 @@ def export_milestones(
     fractions: tuple[float, ...] = (0.80, 0.85, 0.90, 0.95, 1.0),
     maximum_cutoff: float = 0.05,
     anchors: tuple[str, ...] = ("ZEB2", "ZBTB18", "MECP2"),
+    summary_only: bool = False,
 ) -> Path:
     root = run_directory.resolve()
     if (root / "genome_fdr").is_dir():
@@ -208,6 +236,7 @@ def export_milestones(
             "target_seed_genes": int(target_seed_count),
             "cutoff": float(cutoff),
             "directed_connections": int(values[0]),
+            "q_times_selected_directed_connections": float(cutoff * values[0]),
             "undirected_pairs": int(values[1]),
             "genes_with_connections": int(values[2]),
             "largest_component_nodes": int(values[3]),
@@ -224,11 +253,6 @@ def export_milestones(
             offset += 3
         label = f"{int(round(100 * fraction)):03d}pct"
         component = membership[position]
-        node_frame = genes.loc[component].copy()
-        if "gene_id" not in node_frame:
-            node_frame.insert(0, "gene_id", np.flatnonzero(component))
-        node_frame.to_csv(output_directory / f"largest_component_{label}_nodes.csv", index=False)
-
         selected = arrays[q_column] <= cutoff
         selected &= component[arrays["source_id"]]
         selected &= component[arrays["target_id"]]
@@ -243,6 +267,13 @@ def export_milestones(
             len(np.unique(undirected_keys))
         )
         rows.append(row)
+        if summary_only:
+            continue
+
+        node_frame = genes.loc[component].copy()
+        if "gene_id" not in node_frame:
+            node_frame.insert(0, "gene_id", np.flatnonzero(component))
+        node_frame.to_csv(output_directory / f"largest_component_{label}_nodes.csv", index=False)
         edge_table = pa.table({
             "pair_id": arrays["pair_id"][selected],
             "source_id": source,
@@ -296,7 +327,11 @@ def export_milestones(
         ).to_csv(output_directory / f"marker_neighbors_{label}.csv", index=False)
 
     summary = pd.DataFrame(rows)
+    summary["q_times_r_increase_from_previous_target"] = summary[
+        "q_times_selected_directed_connections"
+    ].diff()
     summary.to_csv(output_directory / "seed_coverage_milestones.csv", index=False)
+    _write_tradeoff_plot(summary, output_directory)
     report = {
         "schema": 1,
         "run_directory": str(root),
@@ -305,11 +340,25 @@ def export_milestones(
         "coverage_targets": list(fractions),
         "maximum_cutoff_scanned": maximum_cutoff,
         "ties": "each milestone is evaluated after its complete adjusted-value block",
-        "connectivity": "weak connectivity; directed connections retained in edge exports",
+        "connectivity": (
+            "weak connectivity; component edge counts reported in the summary"
+            if summary_only else
+            "weak connectivity; directed connections retained in edge exports"
+        ),
+        "summary_only": summary_only,
         "summary": "seed_coverage_milestones.csv",
+        "tradeoff_plot": "seed_coverage_q_times_r.png",
     }
     (output_directory / "summary.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+    export_description = (
+        "This summary-only run does not write per-threshold node, edge, or marker files. "
+        "Rerun the selected coverage without `--summary-only` after choosing a threshold.\n\n"
+        if summary_only else
+        "For each target, the node CSV maps IDs to gene names and seed status. The "
+        "Parquet edge file contains all selected directed connections inside that "
+        "largest component. Marker-neighbor CSV files are spreadsheet-sized extracts.\n\n"
     )
     (output_directory / "README.md").write_text(
         "# Seed-coverage milestones\n\n"
@@ -318,9 +367,10 @@ def export_milestones(
         "seed genes. Reciprocal directions count as two directed connections and one "
         "undirected pair. Marker neighbor counts are distinct genes by direction; the "
         "distinct total counts a reciprocal neighbor once.\n\n"
-        "For each target, the node CSV maps IDs to gene names and seed status. The "
-        "Parquet edge file contains all selected directed connections inside that "
-        "largest component. Marker-neighbor CSV files are spreadsheet-sized extracts.\n\n"
+        "The q-times-R column is the adjusted-value cutoff multiplied by the number "
+        "of selected directed connections. The PNG, SVG and PDF figures show this "
+        "quantity on linear and logarithmic scales.\n\n"
+        + export_description +
         "These connectivity-selected cutoffs are exploratory network thresholds. They "
         "do not provide the expected-false-quantity-below-one property of the automatic "
         "selection cutoff.\n",
@@ -337,6 +387,11 @@ def main() -> None:
     parser.add_argument("--coverage", type=float, nargs="+", default=(.80, .85, .90, .95, 1.0))
     parser.add_argument("--max-cutoff", type=float, default=.05)
     parser.add_argument("--anchors", nargs="+", default=("ZEB2", "ZBTB18", "MECP2"))
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="Write the table and trade-off plot without per-threshold network exports.",
+    )
     args = parser.parse_args()
     result = export_milestones(
         args.run_dir,
@@ -345,6 +400,7 @@ def main() -> None:
         tuple(args.coverage),
         args.max_cutoff,
         tuple(args.anchors),
+        args.summary_only,
     )
     print(result)
 

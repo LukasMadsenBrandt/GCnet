@@ -35,6 +35,9 @@ def test_exports_exact_complete_tie_seed_coverage_milestones(tmp_path):
     summary = pd.read_csv(output / "seed_coverage_milestones.csv")
     np.testing.assert_allclose(summary.cutoff, [.01, .02, .03])
     assert summary.directed_connections.tolist() == [1, 3, 4]
+    np.testing.assert_allclose(
+        summary.q_times_selected_directed_connections, [.01, .06, .12]
+    )
     assert summary.seed_genes_in_largest_component.tolist() == [2, 3, 4]
     assert summary.largest_component_directed_connections.tolist() == [1, 3, 4]
     assert summary.largest_component_undirected_pairs.tolist() == [1, 2, 3]
@@ -44,3 +47,18 @@ def test_exports_exact_complete_tie_seed_coverage_milestones(tmp_path):
     )) == 4
     report = json.loads((output / "summary.json").read_text())
     assert report["ties"].startswith("each milestone")
+    assert (output / "seed_coverage_q_times_r.png").is_file()
+    assert (output / "seed_coverage_q_times_r.svg").is_file()
+
+    summary_output = tmp_path / "summary_only"
+    export_milestones(
+        run,
+        summary_output,
+        fractions=(.5, .75),
+        maximum_cutoff=.05,
+        summary_only=True,
+    )
+    assert (summary_output / "seed_coverage_milestones.csv").is_file()
+    assert (summary_output / "seed_coverage_q_times_r.pdf").is_file()
+    assert not list(summary_output.glob("largest_component_*"))
+    assert json.loads((summary_output / "summary.json").read_text())["summary_only"] is True
