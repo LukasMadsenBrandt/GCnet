@@ -1,0 +1,2 @@
+# Optional compiled CPU community benchmarks; install alongside requirements-genome.txt.
+igraph>=0.11.5,<0.12
