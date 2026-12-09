@@ -1,0 +1,7 @@
+# Optional single-GPU community benchmark; use the existing Python 3.12 CUDA 12 environment.
+# Keep RAPIDS components on the same release; NVIDIA publishes the binary wheels here.
+--extra-index-url https://pypi.nvidia.com
+-r requirements-community.txt
+cupy-cuda12x>=13,<14
+cudf-cu12==25.10.*
+cugraph-cu12==25.10.*

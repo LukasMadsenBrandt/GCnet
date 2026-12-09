@@ -17,6 +17,8 @@ import sys
 import time
 import traceback
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 MARKERS = ('ZEB2', 'ZBTB18', 'MECP2')
 SCHEMA = 1
 
@@ -141,6 +143,13 @@ def choose_edge(graph, sources=None):
     start = time.perf_counter()
     scores = np.asarray(graph.edge_betweenness(directed=True, weights=None, sources=sources))
     seconds = time.perf_counter() - start
+    edge_id, maximum, ties = choose_from_scores(scores)
+    return edge_id, maximum, ties, seconds
+
+
+def choose_from_scores(scores):
+    import numpy as np
+    scores = np.asarray(scores)
     if not len(scores) or not np.isfinite(scores).all():
         raise ValueError('No finite edge betweenness values')
     maximum = float(scores.max())
@@ -148,7 +157,7 @@ def choose_edge(graph, sources=None):
         raise ValueError('Selected sources reach no remaining edges; use exact mode or more sources')
     # Edges remain in lexicographic source/target order after individual deletions.
     edge_id = int(np.argmax(scores))
-    return edge_id, maximum, int(np.count_nonzero(scores == maximum)), seconds
+    return edge_id, maximum, int(np.count_nonzero(scores == maximum))
 
 
 def timing_estimate(state):
@@ -190,7 +199,8 @@ def export_partition(graph, nodes, output, step):
     return path.name
 
 
-def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, plan_only, stop_components):
+def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, plan_only,
+                     stop_components, backend='igraph', gpu_device=0):
     try:
         import igraph as ig
         import numpy as np
@@ -199,7 +209,7 @@ def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, p
         graph, nodes, info = prepare_graph(root, cutoff)
         info['preparation_seconds'] = time.perf_counter() - begin
         info['peak_rss_mib'] = peak_rss_mib()
-        info['backend'] = 'igraph CPU'
+        info['backend'] = 'cuGraph GPU' if backend == 'cugraph' else 'igraph CPU'
         info['igraph_version'] = ig.__version__
         info['python_version'] = platform.python_version()
         info['machine'] = platform.machine()
@@ -209,13 +219,30 @@ def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, p
             if sources > graph.vcount():
                 raise ValueError('--sources exceeds largest-component node count')
             source_vertices = sorted(np.random.default_rng(sample_seed).choice(graph.vcount(), sources, replace=False).tolist())
+        gpu = None
+        gpu_validation = None
+        if backend == 'cugraph' and not plan_only:
+            if sources:
+                raise ValueError('GPU mode currently validates exact all-source scores only; use --sources 0')
+            from scripts.pipeline.directed_betweenness_gpu import CuGraphBetweenness
+            progress(output, 'gpu_initialization')
+            initialization_start = time.perf_counter()
+            gpu = CuGraphBetweenness(gpu_device)
+            info['gpu'] = gpu.metadata
+            progress(output, 'gpu_small_graph_validation')
+            gpu_validation = dict(small_graphs=gpu.validate_small_graphs())
+            info['gpu_initialization_and_validation_seconds'] = time.perf_counter() - initialization_start
+            atomic_json(output / 'gpu_validation.json', gpu_validation)
         spec = dict(schema=SCHEMA, graph_fingerprint=info['graph_fingerprint'], cutoff=cutoff,
                     igraph_version=ig.__version__, numpy_version=np.__version__,
                     source_vertices=source_vertices, sample_seed=sample_seed,
                     algorithm='directed unit-weight edge betweenness; weak splits',
                     tie_break='lexicographic gene names among exactly equal maximum scores')
+        if backend == 'cugraph':
+            spec['backend'] = backend
+            spec['gpu'] = gpu.metadata if gpu is not None else None
         saved = read_json(output / 'state.json')
-        if saved and saved['specification'] != spec:
+        if not plan_only and saved and saved['specification'] != spec:
             raise ValueError('Checkpoint graph/settings/backend mismatch; use a different output directory')
         old_info = read_json(output / 'graph_summary.json')
         if old_info and (old_info['graph_fingerprint'] != info['graph_fingerprint'] or old_info['cutoff'] != cutoff):
@@ -233,13 +260,43 @@ def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, p
         progress(output, 'ready', committed_removals=step, nodes=graph.vcount(), edges=graph.ecount())
         partition_file = export_partition(graph, nodes, output, step)
         stop_reason = 'removal_budget'
+        first_gpu_pass = True
         while step < max_removals and graph.ecount():
             if stop_components and len(graph.connected_components(mode='weak')) >= stop_components:
                 stop_reason = 'component_target'
                 break
             progress(output, 'betweenness', committed_removals=step, remaining_edges=graph.ecount(), sources=sources or 'all')
             started = time.perf_counter()
-            edge_id, value, ties, computation = choose_edge(graph, source_vertices)
+            validation_seconds = 0.0
+            gpu_timings = {}
+            if gpu is None:
+                edge_id, value, ties, computation = choose_edge(graph, source_vertices)
+            else:
+                from scripts.pipeline.directed_betweenness_gpu import compare_scores
+                scores, gpu_timings = gpu.scores(graph)
+                edge_id, value, ties = choose_from_scores(scores)
+                computation = gpu_timings['gpu_betweenness_seconds']
+                if first_gpu_pass:
+                    # Check the real graph as well as tiny fixtures before committing
+                    # any GPU removal. Report validation outside steady-state timing.
+                    progress(output, 'gpu_full_graph_validation', committed_removals=step)
+                    validation_started = time.perf_counter()
+                    reference = np.asarray(graph.edge_betweenness(directed=True, weights=None))
+                    cpu_seconds = time.perf_counter() - validation_started
+                    parity = compare_scores(reference, scores)
+                    repeated, repeated_timings = gpu.scores(graph)
+                    repeatability = compare_scores(scores, repeated)
+                    validation_seconds = time.perf_counter() - validation_started
+                    gpu_validation['full_graph'] = dict(
+                        cpu_parity=parity, repeatability=repeatability,
+                        at_committed_removals=step, cpu_betweenness_seconds=cpu_seconds,
+                        first_gpu_pass=gpu_timings, repeat_gpu_pass=repeated_timings,
+                        cpu_vs_gpu_core_speedup=cpu_seconds / computation if computation else None,
+                        cpu_vs_gpu_with_conversion_speedup=cpu_seconds / gpu_timings['gpu_total_seconds'],
+                        validation_seconds=validation_seconds,
+                    )
+                    atomic_json(output / 'gpu_validation.json', gpu_validation)
+                    first_gpu_pass = False
             source, target = graph.es[edge_id].tuple
             graph.delete_edges(edge_id)
             groups, membership = canonical_partition(graph)
@@ -251,7 +308,9 @@ def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, p
             record = dict(step=step, source_vertex=source, target_vertex=target,
                           Genefrom=str(nodes.iloc[source].gene), Geneto=str(nodes.iloc[target].gene),
                           edge_betweenness=value, tied_maximum_edges=ties,
-                          betweenness_seconds=computation, step_seconds=time.perf_counter() - started,
+                          betweenness_seconds=computation,
+                          step_seconds=time.perf_counter() - started - validation_seconds,
+                          validation_seconds=validation_seconds, gpu_timings=gpu_timings,
                           weak_components=len(groups), largest_component_nodes=len(groups[0]),
                           marker_component_sizes=marker_sizes, peak_rss_mib=peak_rss_mib())
             state['removals'].append(record)
@@ -267,7 +326,7 @@ def benchmark_worker(root, output, cutoff, max_removals, sources, sample_seed, p
             status='benchmark_complete', stop_reason=stop_reason, graph=info,
             committed_removals=step, mode='sampled_sources' if sources else 'exact',
             invocation_seconds=time.perf_counter() - begin, peak_rss_mib=peak_rss_mib(),
-            latest_partition=partition_file, timing=timing_estimate(state),
+            latest_partition=partition_file, timing=timing_estimate(state), gpu_validation=gpu_validation,
         ))
     except BaseException as error:
         atomic_json(output / 'summary.json', dict(status='failed', error=f'{type(error).__name__}: {error}'))
@@ -295,7 +354,8 @@ def terminate_worker(process):
 
 
 def supervise(root, output, *, cutoff=.000165, max_removals=3, max_seconds=600,
-              sources=0, sample_seed=0, plan_only=False, stop_components=None):
+              sources=0, sample_seed=0, plan_only=False, stop_components=None,
+              backend='igraph', gpu_device=0):
     root, output = Path(root).resolve(), Path(output).resolve()
     if (root / 'genome_fdr').is_dir():
         root /= 'genome_fdr'
@@ -307,12 +367,17 @@ def supervise(root, output, *, cutoff=.000165, max_removals=3, max_seconds=600,
         raise ValueError('max_seconds must be finite and positive')
     if stop_components is not None and stop_components < 2:
         raise ValueError('stop_components must be at least 2')
+    if backend not in ('igraph', 'cugraph') or gpu_device < 0:
+        raise ValueError('Choose igraph or cugraph backend and a nonnegative GPU device')
+    if backend == 'cugraph' and sources:
+        raise ValueError('GPU mode currently validates exact all-source scores only; use --sources 0')
     output.mkdir(parents=True, exist_ok=True)
     with output_lock(output):
         atomic_json(output / 'summary.json', dict(status='running'))
         progress(output, 'starting_worker')
         worker = multiprocessing.get_context('spawn').Process(target=benchmark_worker, args=(
-            root, output, cutoff, max_removals, sources, sample_seed, plan_only, stop_components))
+            root, output, cutoff, max_removals, sources, sample_seed, plan_only, stop_components,
+            backend, gpu_device))
         start = time.monotonic()
         worker.start()
         stopped = None
@@ -365,11 +430,14 @@ def main():
     parser.add_argument('--stop-components', type=int, help='Optional weak-component target')
     parser.add_argument('--sources', type=int, default=0, help='0=exact; positive=fixed sampled source count (approximation)')
     parser.add_argument('--sample-seed', type=int, default=0)
+    parser.add_argument('--backend', choices=('igraph', 'cugraph'), default='igraph')
+    parser.add_argument('--gpu-device', type=int, default=0)
     parser.add_argument('--plan', action='store_true', help='Load and audit graph; no betweenness')
     args = parser.parse_args()
     result = supervise(args.run_dir, args.output, cutoff=args.cutoff, max_removals=args.max_removals,
                        max_seconds=args.max_seconds, sources=args.sources, sample_seed=args.sample_seed,
-                       plan_only=args.plan, stop_components=args.stop_components)
+                       plan_only=args.plan, stop_components=args.stop_components,
+                       backend=args.backend, gpu_device=args.gpu_device)
     print(json.dumps(result, indent=2))
     if result['status'] == 'failed':
         raise SystemExit(1)

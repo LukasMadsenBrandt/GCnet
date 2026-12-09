@@ -11,7 +11,7 @@ specified cutoff rather than substituting an existing 80% edge export.
 
 ## Algorithm and reproducibility
 
-The exact mode uses igraph's compiled CPU directed edge-betweenness calculation.
+The baseline exact mode uses igraph's compiled CPU directed edge-betweenness calculation.
 It counts shortest paths following arrows, removes a maximum-betweenness edge,
 and recomputes before the next removal. Communities are the weak components
 remaining after removals. Strong components are reported initially as a graph
@@ -74,9 +74,74 @@ not stop at a split, so three successive recalculations can be measured. A timeo
 is a valid feasibility outcome and exits successfully with `status: paused`.
 Dependency, input and worker errors exit unsuccessfully.
 
-The CPU backend is not GPU accelerated and does not use a worker pool. Start with
-this measured baseline rather than assuming a GPU will accelerate the repeated,
-sequential removals.
+The CPU backend is not GPU accelerated and does not use a worker pool. The GPU
+backend below accelerates the centrality calculation while retaining the same
+sequential removal hierarchy and CPU component analysis.
+
+## GPU exact benchmark
+
+cuGraph supports directed, unweighted edge betweenness. This optional backend
+uses all sources, double-precision unit edge weights and unnormalized scores.
+Rebuilds, device synchronization, transfers and edge alignment are timed so that
+kernel speed does not hide conversion costs. The graph is rebuilt after each
+removal. Isolated vertices stay in the CPU graph used for component reporting;
+their absence from a GPU edge list cannot contribute to unnormalized edge scores.
+
+On the existing Python 3.12 / CUDA 12 analysis machine:
+
+```bash
+python3 -m pip install -r requirements-community-cuda12.txt
+
+python3 scripts/pipeline/benchmark_directed_girvan_newman.py \
+  --run-dir results/pipeline/kutsche_genome_model1_positive_log_fdr_gpu/genome_fdr \
+  --cutoff 0.000165 \
+  --backend cugraph \
+  --output results/pipeline/model1_positive_log_directed_gn_q000165_gpu \
+  --max-removals 3 \
+  --max-seconds 600
+```
+
+The optional requirements pin cuGraph and cuDF to the same CUDA 12 RAPIDS release.
+This GPU installation is separate from the CPU requirements. Missing CUDA/RAPIDS
+or invalid GPU results cause an explicit error; there is no silent CPU fallback.
+`--gpu-device 0` selects a device among the CUDA-visible devices. The benchmark
+uses one GPU. `--plan` audits the graph without initializing CUDA.
+
+Use a **new output directory** for GPU measurements: CPU and GPU checkpoint
+specifications are intentionally incompatible. The original CPU benchmark stays
+available for comparison. Each GPU invocation validates small directed fixtures,
+then checks the first actual network calculation against igraph and repeats the
+GPU calculation. Every edge score must agree within rtol=atol=1e-8, and the
+selected edge must agree exactly. No GPU edge is removed before these checks
+pass. The full-network CPU check adds approximately one CPU recalculation to
+startup; the repeat adds one GPU recalculation. These validation costs are recorded
+separately and excluded from steady-state step timing. Invocation time includes
+them. Failure to validate is an error, not a CPU fallback.
+
+`gpu_validation.json` and the final summary contain parity and repeatability
+results and measured CPU/GPU speed ratios, both for the centrality call and with
+GPU conversion/transfer overhead. Each committed step contains `gpu_timings`.
+The device-memory number is a whole-device snapshot, **not peak process GPU
+memory**, and may include other processes. Host peak RSS remains separate.
+
+GPU reductions may have floating-point order differences. Stable gene ordering
+and exact tie breaking are retained, but passing the repeated first-pass check
+does not guarantee bitwise determinism of every later pass or on other hardware.
+If nearly tied edges produce inconsistent winners, the run stops before its first
+removal and the numerical policy needs review. No tolerance-based tie rule is
+silently introduced. Sampled-source GPU mode is not enabled until its score
+scaling and sampling semantics receive their own validation; `--sources` must be
+zero with `--backend cugraph`.
+
+GPU parity tests can be run on the analysis machine with:
+
+```bash
+python3 -m pytest tests/test_directed_betweenness_gpu.py -m cuda -q
+```
+
+The development environment has no usable GPU driver or RAPIDS installation;
+local adapter tests use controlled fixtures and do not establish GPU performance.
+Actual GPU validation occurs on the analysis machine before removal begins.
 
 ## Outputs and runtime interpretation
 
@@ -92,8 +157,9 @@ sequential removals.
   an export may lag the checkpoint; resuming regenerates the checkpoint partition.
 - `summary.json`: completion/pause/error status, timings and workload scenarios.
 
-Step timing includes betweenness, removal and component analysis, but excludes
-checkpoint/export I/O. Invocation timing includes those operations. Peak RSS is
+Step timing includes betweenness, GPU conversion/transfers when selected, removal
+and component analysis, but excludes checkpoint/export I/O and startup parity
+validation. Invocation timing includes those operations. Peak RSS is
 the worker's lifetime high-water memory usage, including native allocations.
 
 Scenario estimates multiply the median observed step time by 10, 100, 1,000 or
@@ -131,3 +197,5 @@ and supervisor time limits. No full-size analysis is needed for these tests.
 - [igraph directed edge-betweenness API](https://python.igraph.org/en/0.11.9/api/igraph.GraphBase.html#edge_betweenness)
 - [igraph centrality complexity](https://igraph.org/c/html/0.10.17/igraph-Structural.html)
 - [igraph community algorithms](https://igraph.org/c/html/0.10.17/igraph-Community.html)
+- [cuGraph directed edge betweenness](https://docs.nvidia.com/cugraph/latest/api_docs/api/cugraph/cugraph.centrality.edge_betweenness_centrality/)
+- [RAPIDS installation](https://docs.rapids.ai/install/)
