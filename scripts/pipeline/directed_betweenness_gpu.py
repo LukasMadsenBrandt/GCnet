@@ -1,9 +1,20 @@
 """Optional cuGraph adapter with explicit directed edge alignment and parity checks."""
 from __future__ import annotations
 
+import os
 import time
 
 import numpy as np
+
+
+def configure_single_gpu_ucx():
+    """Avoid UCXX's optional all-device NVML probe in restricted containers.
+
+    UCXX skips BAR1 auto-tuning when this setting is explicit. Retain UCX's
+    conservative 0.1 default and preserve any operator-provided value.
+    This does not change CUDA device permissions or graph computations.
+    """
+    return os.environ.setdefault('UCX_CUDA_COPY_MAX_REG_RATIO', '0.1')
 
 
 def align_scores(edges, result):
@@ -44,6 +55,7 @@ class CuGraphBetweenness:
     """One-device exact all-source betweenness. No CPU fallback or source sampling."""
 
     def __init__(self, device=0):
+        ucx_ratio = configure_single_gpu_ucx()
         try:
             from gene_analysis.analysis.cuda_environment import preload_cuda_wheel_libraries
             preload_cuda_wheel_libraries()
@@ -54,8 +66,8 @@ class CuGraphBetweenness:
             cp.zeros(1).sum().get()
         except Exception as error:
             raise RuntimeError(
-                'GPU backend unavailable. Install requirements-community-cuda12.txt in the '
-                'active environment on a CUDA-capable machine. No CPU fallback is used. '
+                'GPU backend initialization failed. Check RAPIDS dependencies and CUDA '
+                'access in the active environment. No CPU fallback is used. '
                 f'Original error: {error}'
             ) from error
         self.cp, self.cudf, self.cugraph = cp, cudf, cugraph
@@ -68,6 +80,7 @@ class CuGraphBetweenness:
             compute_capability=f"{props['major']}.{props['minor']}",
             cuda_runtime=cp.cuda.runtime.runtimeGetVersion(),
             cuda_driver=cp.cuda.runtime.driverGetVersion(),
+            ucx_cuda_copy_max_reg_ratio=ucx_ratio,
         )
 
     def scores(self, graph):

@@ -7,6 +7,29 @@ import pytest
 from scripts.pipeline.directed_betweenness_gpu import align_scores, compare_scores
 
 
+def test_ucx_import_configuration_precedes_cuda_import_and_preserves_override(monkeypatch):
+    import builtins
+    import os
+    from scripts.pipeline.directed_betweenness_gpu import CuGraphBetweenness
+    original_import = builtins.__import__
+    monkeypatch.delenv('UCX_CUDA_COPY_MAX_REG_RATIO', raising=False)
+    expected = '0.1'
+
+    def checked_import(name, *args, **kwargs):
+        if name == 'gene_analysis.analysis.cuda_environment':
+            assert os.environ['UCX_CUDA_COPY_MAX_REG_RATIO'] == expected
+            raise ImportError('test stops before hardware access')
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', checked_import)
+    with pytest.raises(RuntimeError, match='test stops before hardware access'):
+        CuGraphBetweenness()
+    expected = '0.25'
+    monkeypatch.setenv('UCX_CUDA_COPY_MAX_REG_RATIO', expected)
+    with pytest.raises(RuntimeError, match='test stops before hardware access'):
+        CuGraphBetweenness()
+
+
 def test_gpu_edge_alignment_preserves_direction_and_checks_missing_edges():
     edges = np.array([[0, 1], [1, 0], [1, 2]])
     result = pd.DataFrame({'src': [1, 1, 0], 'dst': [2, 0, 1],

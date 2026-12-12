@@ -1,5 +1,19 @@
 # Directed community-detection feasibility
 
+## Restricted-container GPU initialization
+
+UCXX may inspect every host GPU through NVML during cuGraph import, including
+devices unavailable to a container. This can raise `NVMLError_NoPermission`
+before computation. The single-GPU adapter now sets
+`UCX_CUDA_COPY_MAX_REG_RATIO=0.1` before importing RAPIDS, unless already set.
+This retains UCX's default registration ratio and skips optional BAR1 auto-tuning;
+it does not alter CUDA permissions, device selection or graph calculations.
+The effective value is recorded in GPU metadata. No dependency reinstall is
+needed for this fix. Rerun the same benchmark after pulling the update.
+
+Sources: [UCXX import logic](https://github.com/rapidsai/ucxx/blob/branch-0.46/python/ucxx/ucxx/__init__.py)
+and [UCX default](https://github.com/openucx/ucx/blob/v1.19.x/src/uct/cuda/cuda_copy/cuda_copy_md.c).
+
 This benchmark operates on the largest **weakly connected component** of an
 existing genome-wide Storey network. It preserves each directed arrow and gives
 all edges weight 1. Reciprocal arrows remain separate. Neither q-values nor
