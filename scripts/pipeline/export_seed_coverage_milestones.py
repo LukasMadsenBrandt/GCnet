@@ -36,7 +36,7 @@ def _write_tradeoff_plot(summary: pd.DataFrame, output: Path) -> None:
         axis.set_title(title)
         axis.grid(True, alpha=.3)
         axis.set_xticks(x)
-    figure.suptitle("Model 1 seed coverage versus expected false-edge quantity")
+    figure.suptitle("Seed coverage versus q × R (descriptive trade-off)")
     for suffix in ("png", "svg", "pdf"):
         figure.savefig(output / f"seed_coverage_q_times_r.{suffix}", dpi=180)
     plt.close(figure)
